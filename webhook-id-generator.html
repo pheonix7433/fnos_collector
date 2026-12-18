@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>fnOS Collector · Webhook ID 生成器</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#171c24; --panel2:#1d2430; --line:#2a3342;
+    --txt:#e6edf5; --muted:#8b98ab; --accent:#ff8a3d; --accent2:#ffa96b;
+    --ok:#3fb950; --mono:ui-monospace,SFMono-Regular,"SF Mono",Consolas,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#1a2230 0%,var(--bg) 55%);
+       color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+       min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+  .wrap{width:100%;max-width:560px}
+  .head{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+  .logo{width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,var(--accent),#ff5f6d);
+        display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;color:#1a1005}
+  .head h1{font-size:18px;margin:0;font-weight:650;letter-spacing:.3px}
+  .head p{margin:2px 0 0;color:var(--muted);font-size:12px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;
+        box-shadow:0 20px 60px rgba(0,0,0,.35)}
+  .label{font-size:12px;color:var(--muted);margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}
+  .idbox{display:flex;gap:8px;align-items:stretch}
+  .idval{flex:1;min-width:0;background:#0b0f14;border:1px solid var(--line);border-radius:9px;
+         padding:14px 16px;font-family:var(--mono);font-size:17px;color:var(--accent2);
+         letter-spacing:.5px;overflow-x:auto;white-space:nowrap;user-select:all}
+  button{cursor:pointer;border:none;border-radius:9px;font-weight:650;font-size:13px;padding:0 16px;
+         transition:transform .08s ease,filter .15s ease;font-family:inherit}
+  button:active{transform:translateY(1px)}
+  .btn-gen{background:linear-gradient(135deg,var(--accent),#ff6b4a);color:#1a1005}
+  .btn-copy{background:var(--panel2);color:var(--txt);border:1px solid var(--line)}
+  button:hover{filter:brightness(1.08)}
+  .row{display:flex;gap:8px;margin-top:14px}
+  .row button{flex:1;height:44px}
+  .field{margin-top:18px}
+  .field input{width:100%;background:#0b0f14;border:1px solid var(--line);border-radius:9px;
+               padding:11px 14px;color:var(--txt);font-family:var(--mono);font-size:13px;outline:none}
+  .field input:focus{border-color:var(--accent)}
+  .urlbox{margin-top:12px;background:#0b0f14;border:1px dashed var(--line);border-radius:9px;
+          padding:11px 14px;font-family:var(--mono);font-size:12px;color:var(--muted);
+          word-break:break-all;user-select:all;min-height:42px}
+  .steps{margin-top:22px;border-top:1px solid var(--line);padding-top:18px}
+  .steps h2{font-size:13px;margin:0 0 12px;color:var(--muted);font-weight:600}
+  .step{display:flex;gap:10px;margin-bottom:11px;font-size:13px;line-height:1.5}
+  .num{flex:0 0 22px;height:22px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);
+       display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--accent2);font-weight:700}
+  .step b{color:var(--txt);font-weight:600}
+  .step span{color:var(--muted)}
+  .toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%) translateY(20px);
+         background:var(--ok);color:#08130b;padding:10px 20px;border-radius:9px;font-weight:650;font-size:13px;
+         opacity:0;pointer-events:none;transition:all .25s ease}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+  .hint{font-size:11px;color:var(--muted);margin-top:10px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div class="logo">fn</div>
+    <div>
+      <h1>fnOS Collector · Webhook ID 生成器</h1>
+      <p>本地小工具，不联网、不占端口，双击打开即用</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label"><span>生成的 Webhook ID</span><span id="lenTag">—</span></div>
+    <div class="idbox">
+      <div class="idval" id="idVal">点击「随机生成」</div>
+    </div>
+    <div class="row">
+      <button class="btn-gen" id="btnGen">🎲 随机生成</button>
+      <button class="btn-copy" id="btnCopy">📋 复制 ID</button>
+    </div>
+
+    <div class="field">
+      <div class="label"><span>你的 HA 地址（可选，用于生成完整地址）</span></div>
+      <input id="haUrl" value="http://127.0.0.1:8123" placeholder="http://192.168.1.10:8123">
+      <div class="urlbox" id="urlBox">填入 HA 地址后显示完整 Webhook 地址</div>
+    </div>
+
+    <div class="steps">
+      <h2>怎么用（三处要一致）</h2>
+      <div class="step"><div class="num">1</div><div><b>点上方「随机生成」</b><span>，得到一个 fnos_ 开头的 ID。</span></div></div>
+      <div class="step"><div class="num">2</div><div><b>点「复制 ID」</b><span>，粘贴到飞牛 Docker 采集器容器的环境变量 WEBHOOK_ID 里（把原来的占位文字替换掉）。</span></div></div>
+      <div class="step"><div class="num">3</div><div><b>在 HA 里添加集成</b><span>「fnOS 监控」，把同一个 ID 粘进去。集成会自动检测数据，收到就添加成功。</span></div></div>
+    </div>
+    <div class="hint">容器里也可以把 WEBHOOK_ID 留空——采集器会自动生成并打印到日志，直接复制那个即可</div>
+  </div>
+</div>
+
+<div class="toast" id="toast">已复制 ✓</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  function genId(){
+    // fnos_ + 12 位十六进制（与采集器自动生成的格式一致）
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes).map(b => b.toString(16).padStart(2,'0')).join('');
+    const id = 'fnos_' + hex;
+    $('idVal').textContent = id;
+    $('lenTag').textContent = id.length + ' 字符';
+    updateUrl();
+    return id;
+  }
+  function currentId(){
+    const v = $('idVal').textContent.trim();
+    return (v && v !== '点击「随机生成」') ? v : '';
+  }
+  function updateUrl(){
+    const id = currentId();
+    const base = $('haUrl').value.trim().replace(/\/+$/,'');
+    $('urlBox').textContent = (id && base) ? (base + '/api/webhook/' + id) : '填入 HA 地址后显示完整 Webhook 地址';
+  }
+  function copy(text, msg){
+    if(!text){ showToast('先生成 ID'); return; }
+    const done = () => showToast(msg || '已复制 ✓');
+    if(navigator.clipboard && window.isSecureContext){
+      navigator.clipboard.writeText(text).then(done).catch(()=>fallback(text,done));
+    } else { fallback(text, done); }
+  }
+  function fallback(text, done){
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position='fixed'; ta.style.opacity='0';
+    document.body.appendChild(ta); ta.select();
+    try{ document.execCommand('copy'); done(); }catch(e){ showToast('复制失败，请手动选中'); }
+    document.body.removeChild(ta);
+  }
+  let toastTimer;
+  function showToast(msg){
+    const t = $('toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(()=>t.classList.remove('show'), 1800);
+  }
+  $('btnGen').addEventListener('click', genId);
+  $('btnCopy').addEventListener('click', ()=>copy(currentId(), 'ID 已复制 ✓'));
+  $('urlBox').addEventListener('click', ()=>copy($('urlBox').textContent, '地址已复制 ✓'));
+  $('haUrl').addEventListener('input', updateUrl);
+  // 打开即生成一个
+  genId();
+</script>
+</body>
+</html>

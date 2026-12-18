@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect fnOS Collector",
+        "description": "Copy the Webhook ID from the collector container log or the random ID generator and paste it below. The integration will wait for collector data in the background (up to {timeout} seconds). It only succeeds when data arrives; otherwise you will be prompted to retry. Make sure the container is running and both IDs match.",
+        "data": {
+          "webhook_id": "Webhook ID (must match container)",
+          "node": "Node prefix (must match container NODE)"
+        }
+      }
+    },
+    "error": {
+      "no_data": "No collector data received within {timeout} seconds (ID entered: {webhook_id}). Make sure the container is running and the Webhook ID matches exactly, then retry."
+    },
+    "abort": {
+      "already_configured": "This Webhook ID is already configured"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "连接 fnOS 监控采集器",
+        "description": "从采集器容器日志或随机 ID 生成工具复制 Webhook ID，填入下方。提交后集成会在后台等待采集器数据（最多 {timeout} 秒）；收到数据才算添加成功，收不到会提示重试。请确保容器已启动、两边 ID 一致。",
+        "data": {
+          "webhook_id": "Webhook ID（与容器一致）",
+          "node": "节点前缀（与容器 NODE 一致）"
+        }
+      }
+    },
+    "error": {
+      "no_data": "未在 {timeout} 秒内收到采集器数据（填写的 ID：{webhook_id}）。请确认容器已运行、Webhook ID 两边完全一致，然后重试。"
+    },
+    "abort": {
+      "already_configured": "这个 Webhook ID 已经配置过了"
+    }
+  }
+}
