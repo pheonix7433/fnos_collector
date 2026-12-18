@@ -137,7 +137,7 @@ docker compose build --no-cache
 
 改了 HA 集成的 Python 文件后，在 HA 里重载集成（设置 → 设备与服务 → 该集成 → 重新加载）或重启 HA 生效。
 
-镜像基于 `docker.m.daocloud.io/library/python:3.12-alpine`（国内镜像源完整域名，绕开飞牛失效的默认源）。网络问题可换 `docker.1ms.run/library/python:3.12-alpine`。
+镜像基于 `python:3.12-alpine`（Docker Hub 官方源），由 GitHub Actions 构建后推到 GHCR。普通用户直接拉 GHCR 现成镜像即可，不经过 Docker Hub。只有你在飞牛本地自行构建时，才可能需要把 Dockerfile 里的 `FROM` 临时改成 `docker.m.daocloud.io/library/python:3.12-alpine` 这类国内源。
 
 ### 维护者：发布镜像到 GHCR（给用户拉的那份）
 
