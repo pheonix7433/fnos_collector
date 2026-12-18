@@ -1,0 +1,42 @@
+# fnos_collector —— 飞牛 NAS 状态采集器（硬盘 + 系统信息，走 webhook 推送 HA）
+#
+# GitHub 使用步骤：
+#   1. 用仓库根目录的 webhook-id-generator.html 生成一个 Webhook ID（或留空让容器自动生成）
+#   2. 把 collector/ 放到 NAS 任意目录，例如 /docker/fnos_collector
+#   3. 改下面 environment 的 WEBHOOK_ID（或留空）；HA_URL 不同机才改
+#   4. docker compose up -d --build
+#   5. HA 里添加集成「fnOS 监控」，填同一个 Webhook ID，集成会自动检测数据，收到才添加成功
+#
+# 版本 v0.2.1 —— 只走 webhook（无令牌、无强制推送）；系统信息采集；升级提示做在 HA「系统版本」实体上；ID 可自动生成。
+
+services:
+  fnos-collector:
+    build: .
+    image: fnos_collector:0.2.1
+    container_name: fnos_collector
+    restart: unless-stopped
+    network_mode: host
+    # 特权模式：让 smartctl 能访问所有块设备、读到 /dev/disk/by-id 稳定软链。
+    privileged: true
+
+    # ===== 环境变量（飞牛 Docker 界面的"环境变量"栏）=====
+    environment:
+      # Webhook ID：填 HTML 工具生成的，或【留空】让容器自动生成随机 ID（打印在日志第一行）
+      WEBHOOK_ID: ""
+      # HA 地址：HA 也在这台飞牛 Docker 上→保持 127.0.0.1；
+      # HA 在局域网另一台设备→改成那台的 IP，如 http://192.168.1.50:8123
+      HA_URL: "http://127.0.0.1:8123"
+      NODE: "nas"                        # 节点前缀，要和 HA 集成里填的"节点前缀"一致
+      DISK_EXCLUDE: ""                   # 要排除的盘符，逗号分隔（如 nvme0n1）；留空=全都要
+      SUMMARY_DISKS: ""                  # 参与"汇总实体"的盘序列号 slug，逗号分隔；留空=所有盘
+      INTERVAL_STATE: "1"                # 硬盘状态轮询秒数
+      INTERVAL_TEMP: "10"                # 硬盘温度轮询秒数
+      INTERVAL_SYS: "10"                 # 系统信息轮询秒数
+      FORCE_TEMP_CMD: "0"                # 1=强制用 smartctl 读温度
+      UPDATE_VERSION: ""                 # 有新版本时填这里，HA「系统版本」实体会显示升级提示；升级后清空或改成与当前版本一致即自动消除提示
+      LOG_LEVEL: "INFO"
+
+    volumes:
+      - /sys:/sys:ro                     # 硬盘 smartctl / hwmon 温度
+      - /:/host:ro                       # 系统信息（CPU/内存/版本/存储池），只读，安全
+      - ./config:/data                   # 持久化自动生成的 Webhook ID（重启不变）
