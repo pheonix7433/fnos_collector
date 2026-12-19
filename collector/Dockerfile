@@ -1,7 +1,9 @@
-# 飞牛自带加速 docker.fnnas.com 返回 401，用国内镜像源完整域名直连绕过
+# 基础镜像用 Docker Hub 官方源：GitHub Actions 服务器在国外，用国内加速源会 TLS 超时。
+# 镜像构建好后推到 GHCR，飞牛从 GHCR 拉现成镜像，不经过 Docker Hub，国内使用不受影响。
+# 若你在飞牛本地自行 build（非 GHCR），可把下行临时改成 docker.m.daocloud.io/library/python:3.12-alpine。
 # v0.2.1 系统信息版：只走 webhook(无令牌/无强制推送) + 随机ID自动生成 + CPU/内存/GPU/存储池/版本采集；升级提示做在HA「系统版本」实体上
 # 脚本 base64 内嵌经 stdin 执行，容器内不落盘（彻底规避文件权限问题）
-FROM docker.m.daocloud.io/library/python:3.12-alpine
+FROM python:3.12-alpine
 
 RUN apk add --no-cache smartmontools
 
