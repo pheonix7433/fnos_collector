@@ -1,7 +1,7 @@
 name: 构建并推送多架构镜像到 GHCR
 
 # 触发方式：
-#   1. 打 tag 并 push：git tag v0.2.1 && git push origin v0.2.1
+#   1. 打 tag 并 push：git tag v0.2.2 && git push origin v0.2.2
 #      自动构建 linux/amd64 + linux/arm64 两个平台，推送到 GHCR。
 #   2. 在 Actions 页面手动点 Run workflow，可指定版本号。
 #
@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '镜像版本号，如 0.2.1（不带 v）'
+        description: '镜像版本号，如 0.2.2（不带 v）'
         required: true
-        default: '0.2.1'
+        default: '0.2.2'
 
 permissions:
   contents: read
