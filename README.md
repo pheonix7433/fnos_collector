@@ -1,5 +1,7 @@
 # fnOS Collector —— 把飞牛 NAS 运行状态实时推送到 Home Assistant
 
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=pheonix7433&repository=fnos_collector&category=integration)
+
 ## 简介
 
 做这个东西的初衷只有一个：**把飞牛 NAS 的运行状态实时、稳定地送到 Home Assistant（HA）**，让硬盘和系统状态在 HA 里一目了然，并能被卡片、自动化直接取用。
@@ -41,13 +43,21 @@ fnOS Collector 换了一条路：
 
 ### 从 GitHub 获取
 
-- **HA 集成**：仓库里的 `custom_components/fnos_collector/` 目录，整个拷到 HA 的配置目录；或从 Releases 下载 `fnos-collector-HA集成-*.zip` 解压后取用。
-- **采集器**：不用下载源码、不用构建。直接用现成镜像（见第 1 步），架构自动匹配（amd64 / arm64 都支持）。
+本仓库已适配 HACS，集成和采集器有两种获取方式：
+
+**HA 集成（二选一）**
+- **方式 A（推荐，HACS 一键安装 + 自动更新）**：
+  1. HACS → 右上角三个点 → **自定义仓库** → 类别选 **Integration**，地址填 `https://github.com/pheonix7433/fnos_collector` → 添加。
+  2. 在 HACS 集成列表里搜 `fnOS Collector` → 下载/安装 → 重启 HA。
+  3. 以后作者在 GitHub 发新版，HACS 会提示更新，点一下即可。
+- **方式 B（手动）**：把仓库里的 `custom_components/fnos_collector/` 目录整个拷到 HA 配置目录；或从 Releases 下载 `fnos-collector-HA集成-*.zip` 解压后取用。
+
+**采集器**：不用下载源码、不用构建。直接用现成镜像（见第 1 步），架构自动匹配（amd64 / arm64 都支持）。
 
 镜像托管在 **GHCR**（GitHub 的免费镜像仓库，跟着仓库走），地址形如：
 
 ```
-ghcr.io/pheonix7433/fnos_collector:0.2.1
+ghcr.io/pheonix7433/fnos_collector:0.2.2
 ```
 
 
@@ -75,7 +85,7 @@ ghcr.io/pheonix7433/fnos_collector:0.2.1
 - **方式 A（推荐，最省事）**：不用事先准备——`WEBHOOK_ID` 留空即可，容器启动后会自动生成随机 ID 并醒目打印在日志第一行，直接复制它。
 - **方式 B**：双击打开仓库根目录的 `webhook-id-generator.html` → 点「随机生成」→ 点「复制 ID」，把它填进 compose 的 `WEBHOOK_ID`。这是纯前端本地小工具，不联网、不占端口（飞牛 Docker 的环境变量框是纯文本，没法内嵌按钮，所以用这个工具代替）。
 
-把仓库里的 `docker-compose.ghcr.yml` 放到 NAS 任意目录，例如 `/docker/fnos_collector`，里面的 `image:` 地址已填好（`ghcr.io/pheonix7433/fnos_collector:0.2.1`），然后：
+把仓库里的 `docker-compose.ghcr.yml` 放到 NAS 任意目录，例如 `/docker/fnos_collector`，里面的 `image:` 地址已填好（`ghcr.io/pheonix7433/fnos_collector:0.2.2`），然后：
 
 ```bash
 cd /docker/fnos_collector
@@ -146,9 +156,9 @@ docker compose build --no-cache
 1. 仓库 Settings → Actions → General → Workflow permissions 选 **Read and write**。
 2. 改脚本后重新生成 Dockerfile 的 base64（见上），然后打 tag 推送：
    ```bash
-   git tag v0.2.1 && git push origin v0.2.1
+   git tag v0.2.2 && git push origin v0.2.2
    ```
-   Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.1` 和 `:latest`。
+   Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.2` 和 `:latest`。
 3. 到仓库 Packages 页把该 package 可见性设为 **Public**，别人才能免登录 `docker pull`。
 4. 把 `docker-compose.ghcr.yml` 里的 `image:` 地址改成你的实际 GHCR 地址，随仓库一起发布。
 

@@ -7,12 +7,12 @@
 #   4. docker compose up -d --build
 #   5. HA 里添加集成「fnOS 监控」，填同一个 Webhook ID，集成会自动检测数据，收到才添加成功
 #
-# 版本 v0.2.1 —— 只走 webhook（无令牌、无强制推送）；系统信息采集；升级提示做在 HA「系统版本」实体上；ID 可自动生成。
+# 版本 v0.2.2 —— 只走 webhook（无令牌、无强制推送）；系统信息采集；升级提示做在 HA「系统版本」实体上；ID 可自动生成。
 
 services:
   fnos-collector:
     build: .
-    image: fnos_collector:0.2.1
+    image: fnos_collector:0.2.2
     container_name: fnos_collector
     restart: unless-stopped
     network_mode: host

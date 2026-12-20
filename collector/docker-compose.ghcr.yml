@@ -11,7 +11,7 @@
 
 services:
   fnos-collector:
-    image: ghcr.io/pheonix7433/fnos_collector:0.2.1
+    image: ghcr.io/pheonix7433/fnos_collector:0.2.2
     container_name: fnos_collector
     restart: unless-stopped
     network_mode: host

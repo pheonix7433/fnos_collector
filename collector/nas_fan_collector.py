@@ -3,8 +3,8 @@
 """
 飞牛 NAS 状态采集器  ->  Home Assistant webhook（无需 MQTT，无需令牌）
 
-核心特性（v0.2.1）：
-  v0.2.1：待升级版本不再单独建实体，改为在 HA「系统版本」实体上做升级提示。
+核心特性（v0.2.2）：
+  v0.2.2：待升级版本不再单独建实体，改为在 HA「系统版本」实体上做升级提示。
           采集器仍上报 system.update_version 作为提示数据源（本地读不到时可用
           UPDATE_VERSION 手动指定；与当前版本相同/为空则 HA 端不显示提示）。
   1. 只走 webhook：容器内**不再**向 HA 强制推送实体。数据 POST 到 HA 集成
@@ -826,7 +826,7 @@ def main(argv=None):
         level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    LOG.info("===== fnos_collector v0.2.1 系统信息版 启动（看到这行才是新镜像）=====")
+    LOG.info("===== fnos_collector v0.2.2 系统信息版 启动（看到这行才是新镜像）=====")
     cfg = Config()
 
     # 醒目打印 Webhook ID —— 用户复制到 HA 集成的就是它
