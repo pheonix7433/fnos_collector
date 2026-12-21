@@ -7,12 +7,12 @@
 #   4. docker compose up -d --build
 #   5. HA 里添加集成「fnOS 监控」，填同一个 Webhook ID，集成会自动检测数据，收到才添加成功
 #
-# 版本 v0.2.3 —— 只走 webhook（无令牌、无强制推送）；系统信息采集；升级提示做在 HA「系统版本」实体上；ID 可自动生成。
+# 版本 v0.2.4 —— 签名防重放 + 失败指数退避 + 离线 unavailable；系统版本只读 fnOS；CPU/内存口径对齐飞牛面板；新增网口流量；GPU 读到才显示。
 
 services:
   fnos-collector:
     build: .
-    image: fnos_collector:0.2.3
+    image: fnos_collector:0.2.4
     container_name: fnos_collector
     restart: unless-stopped
     network_mode: host
@@ -23,6 +23,8 @@ services:
     environment:
       # Webhook ID：填 HTML 工具生成的，或【留空】让容器自动生成随机 ID（打印在日志第一行）
       WEBHOOK_ID: ""
+      # 签名密钥（可选）：留空=用 Webhook ID 当密钥；填了的话 HA 集成「签名密钥」也要填同一个
+      WEBHOOK_SECRET: ""
       # HA 地址：HA 也在这台飞牛 Docker 上→保持 127.0.0.1；
       # HA 在局域网另一台设备→改成那台的 IP，如 http://192.168.1.50:8123
       HA_URL: "http://127.0.0.1:8123"
@@ -34,6 +36,8 @@ services:
       INTERVAL_SYS: "10"                 # 系统信息轮询秒数
       FORCE_TEMP_CMD: "0"                # 1=强制用 smartctl 读温度
       UPDATE_VERSION: ""                 # 有新版本时填这里，HA「系统版本」实体会显示升级提示；升级后清空或改成与当前版本一致即自动消除提示
+      FNOS_VERSION: ""                   # 可选：自动探测不到 fnOS 版本时手动填（如 0.9.18）
+      MEM_MODE: "app"                    # app=应用占用(对齐飞牛面板) / available=MemAvailable
       LOG_LEVEL: "INFO"
 
     volumes:

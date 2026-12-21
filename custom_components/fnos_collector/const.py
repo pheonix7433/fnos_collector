@@ -4,30 +4,45 @@ DOMAIN = "fnos_collector"
 
 CONF_WEBHOOK_ID = "webhook_id"
 CONF_NODE = "node"
+CONF_SECRET = "secret"  # 可选：webhook 签名密钥，留空则用 Webhook ID 当密钥
 
 DEFAULT_NODE = "nas"
 DEFAULT_WEBHOOK_ID = "fnos_collector"
 
 # 集成/采集器版本：与 manifest.json、镜像 tag、采集器日志横幅保持一致
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 
 # config_flow 后台验证等待采集器数据的最长秒数
 VERIFY_TIMEOUT = 25
 
-# 采集器 system 字段中，固定建实体的键。
-# 注意：update_version（待升级版本）本地读不到，已取消独立实体；
-#       改为在「系统版本」实体上以「升级提示」属性 + 动态图标呈现。
+# 在线判定：超过该秒数没有收到采集器数据，全部实体置为 unavailable
+OFFLINE_SECONDS = 90
+
+# 防重放校验（v0.2.4 起采集器每个请求都带签名）
+SIGNATURE_TOLERANCE = 120  # 请求时间戳允许的最大偏差（秒）
+NONCE_TTL = 300            # 已用 nonce 保留时长（秒），需 >= 2 * SIGNATURE_TOLERANCE
+HEADER_TIMESTAMP = "X-FNOS-Timestamp"
+HEADER_NONCE = "X-FNOS-Nonce"
+HEADER_SIGNATURE = "X-FNOS-Signature"
+
+# 采集器 system 字段中，固定建实体的键（GPU 单独按是否读到动态建；网络单独成类动态建）。
+# update_version 不建独立实体，在「系统版本」实体上以属性/图标呈现升级提示。
 SYSTEM_KEYS = (
     "version",           # 系统版本（带升级提示）
     "status",            # 系统运行状态
     "cpu_usage",         # CPU 占用率 %
     "mem_usage",         # 内存占用率 %
-    "gpu_usage",         # GPU 占用率 %
     "uptime_hours",      # 运行时长 小时
-    "load_avg",          # 负载
 )
 
-# 集成自身版本号实体（值取 VERSION 常量，不是采集器 system 字段）
-INTEGRATION_VERSION_KEY = "collector_version"
+# GPU 占用率：仅当采集器读得到值时动态建实体（读不到就不显示）
+GPU_KEY = "gpu_usage"
+
+# 已移除的旧实体 unique_id 后缀（v0.2.3 及以前），升级时从实体注册表清理
+LEGACY_UNIQUE_IDS = (
+    "sys_collector_version",   # 采集器版本实体
+    "disks_max_temp",          # 活跃硬盘最高温
+    "sys_load_avg",            # 系统负载
+)
 
 PLATFORMS = ["sensor"]

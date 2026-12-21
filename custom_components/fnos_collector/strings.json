@@ -3,15 +3,17 @@
     "step": {
       "user": {
         "title": "连接 fnOS 监控采集器",
-        "description": "从采集器容器日志或随机 ID 生成工具复制 Webhook ID，填入下方。提交后集成会在后台等待采集器数据（最多 {timeout} 秒）；收到数据才算添加成功，收不到会提示重试。请确保容器已启动、两边 ID 一致。",
+        "description": "从采集器容器日志或随机 ID 生成工具复制 Webhook ID，填入下方。提交后集成会在后台等待采集器数据（最多 {timeout} 秒）；收到数据且签名校验通过才算添加成功。请确保容器已启动、两边 ID 一致，且采集器镜像是 v0.2.4（旧版不带签名会被拒收）。",
         "data": {
           "webhook_id": "Webhook ID（与容器一致）",
-          "node": "节点前缀（与容器 NODE 一致）"
+          "node": "节点前缀（与容器 NODE 一致）",
+          "secret": "签名密钥（可选，与容器 WEBHOOK_SECRET 一致；留空=用 Webhook ID 当密钥）"
         }
       }
     },
     "error": {
-      "no_data": "未在 {timeout} 秒内收到采集器数据（填写的 ID：{webhook_id}）。请确认容器已运行、Webhook ID 两边完全一致，然后重试。"
+      "no_data": "未在 {timeout} 秒内收到采集器数据（填写的 ID：{webhook_id}）。请确认容器已运行、Webhook ID 两边完全一致，然后重试。",
+      "auth_failed": "收到采集器请求，但签名校验没通过。请确认：①采集器镜像已升级到 v0.2.4（旧版本不带签名会被拒收）；②两边的 Webhook ID 与签名密钥（采集器 WEBHOOK_SECRET）一致；③飞牛与 HA 两台设备时间相差不超过 2 分钟（开启 NTP）。"
     },
     "abort": {
       "already_configured": "这个 Webhook ID 已经配置过了"

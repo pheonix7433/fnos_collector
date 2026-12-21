@@ -11,13 +11,14 @@
 
 services:
   fnos-collector:
-    image: ghcr.io/pheonix7433/fnos_collector:0.2.3
+    image: ghcr.io/pheonix7433/fnos_collector:0.2.4
     container_name: fnos_collector
     restart: unless-stopped
     network_mode: host
     privileged: true
     environment:
       WEBHOOK_ID: ""                     # 留空=容器自动生成（打印在日志第一行）；或填 HTML 工具生成的 ID
+      WEBHOOK_SECRET: ""                 # 可选：签名密钥；留空=用 Webhook ID 当密钥（推荐零配置）；填了则 HA 集成「签名密钥」也要填同一个
       HA_URL: "http://127.0.0.1:8123"    # 同机用 127.0.0.1；HA 在另一台设备则填那台 IP，如 http://192.168.1.50:8123
       NODE: "nas"                        # 要和 HA 集成里的节点前缀一致
       DISK_EXCLUDE: ""
@@ -26,6 +27,8 @@ services:
       INTERVAL_TEMP: "10"
       INTERVAL_SYS: "10"
       FORCE_TEMP_CMD: "0"
+      FNOS_VERSION: ""                   # 可选：自动探测不到 fnOS 版本时手动填（如 0.9.18）
+      MEM_MODE: "app"                    # app=应用占用(对齐飞牛面板) / available=MemAvailable
       LOG_LEVEL: "INFO"
     volumes:
       - /sys:/sys:ro

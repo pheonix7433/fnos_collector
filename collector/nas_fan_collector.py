@@ -3,25 +3,41 @@
 """
 飞牛 NAS 状态采集器  ->  Home Assistant webhook（无需 MQTT，无需令牌）
 
-核心特性（v0.2.3）：
-  v0.2.3：待升级版本不再单独建实体，改为在 HA「系统版本」实体上做升级提示。
-          采集器仍上报 system.update_version 作为提示数据源（本地读不到时可用
-          UPDATE_VERSION 手动指定；与当前版本相同/为空则 HA 端不显示提示）。
+核心特性（v0.2.4）：
+  v0.2.4 安全/可靠性加固：
+         · 每个 webhook 请求带 HMAC-SHA256 签名 + 时间戳 + 一次性 nonce，
+           HA 集成端校验时间窗与 nonce 去重（防伪造、防重放）；
+           签名密钥默认就是 Webhook ID，可用 WEBHOOK_SECRET 单独指定；
+         · 推送失败改为指数退避重试（1s→2s→4s…→上限 30s），退避期间不阻塞采集循环；
+         · 休眠盘电源状态判定加固：sysfs 只认明确值 + smartctl 多措辞/多 -d 变体 +
+           hdparm -C 兜底，判定不出时日志打印原始输出便于排查；
+         · 启动读序列号/型号优先走 sysfs（vpd_pg80 / NVMe serial），不再一启动
+           就用 smartctl -i 把休眠盘唤醒。
+  v0.2.4 系统信息口径：
+         · 系统版本只读 fnOS 自身版本文件（多候选路径 + FNOS_VERSION 兜底），
+           不再 fallback 到 os-release 的 Debian 底层版本；
+         · CPU 占用率改为 1-idle/total（不含 iowait，与飞牛/群晖面板一致）+ 滑动平均；
+         · 内存占用率改为「应用占用」口径（total-free-buffers-cached，贴近飞牛面板）；
+         · 去掉负载 load_avg；GPU 读不到就不上报（HA 端不建实体）；
+         · 新增系统总上下行 + 各物理网口上下行流量。
   1. 只走 webhook：容器内**不再**向 HA 强制推送实体。数据 POST 到 HA 集成
      注册的 /api/webhook/<ID>，只有装了 fnos_collector 集成才会出现实体。
   2. Webhook ID 自动生成：WEBHOOK_ID 留空时自动生成随机 ID 并持久化到
      /data/webhook_id（需把 ./config 挂到 /data），日志醒目打印，直接复制到 HA 集成。
   3. 自动发现所有物理硬盘，实体 ID 绑定硬盘序列号（物理唯一），盘符漂移不错位；
-     休眠盘只上报 unknown、绝不读温度（读温度会唤醒盘）。
-  4. 新增系统信息采集（从只读挂载的宿主机根 /host 读取）：
-       系统版本 / 待升级版本 / 系统运行状态 / CPU 占用率 / 内存占用率 /
-       GPU 占用率 / 运行时长 / 负载 / 各存储池大小与占用率。
-  5. 汇总实体：<node>_disks_active_count / _max_temp 供自动化直接使用。
+     休眠盘只上报 standby、绝不读温度（读温度会唤醒盘）。
+  4. 系统信息采集（从只读挂载的宿主机根 /host 读取）：
+       fnOS 版本 / 待升级版本 / 运行状态 / CPU 占用率 / 内存占用率 /
+       GPU 占用率（读不到则无） / 运行时长 / 各存储池大小与占用率 /
+       系统总上下行流量 / 各网口上下行流量。
+  5. 汇总实体：<node>_disks_active_count 供自动化直接使用。
 
 依赖：仅 Python 标准库；smartctl 兜底读序列号/温度（镜像已装 smartmontools）。
 
 环境变量（飞牛 Docker 的"环境变量"栏）：
   WEBHOOK_ID       HA 集成里配置的 Webhook ID；**留空=自动生成**（推荐，日志里看）
+  WEBHOOK_SECRET   签名密钥（可选）；留空则用 Webhook ID 当密钥。
+                   填了的话 HA 集成「签名密钥」一栏要填同一个值
   HA_URL           HA 地址（同机 http://127.0.0.1:8123）
   NODE             节点前缀，默认 nas（要和 HA 集成里填的一致）
   DISK_EXCLUDE     排除的盘符，逗号分隔，如 nvme0n1（可选）
@@ -32,6 +48,9 @@
   FORCE_TEMP_CMD   1=强制 smartctl 读温度（默认 0）
   UPDATE_VERSION   待升级版本号（可选）；飞牛升级检查在官方服务器，本地读不到时
                    默认 unknown，高级用户可在此手动填一个版本号
+  FNOS_VERSION     fnOS 版本号手动兜底（可选）；自动探测不到版本文件时在此指定，
+                   如 0.9.18；指定后覆盖自动探测
+  MEM_MODE         内存口径：app=应用占用(对齐飞牛面板,默认) / available=MemAvailable
   LOG_LEVEL        日志级别（默认 INFO）
 
 挂载要求（compose 已配好）：
@@ -43,6 +62,8 @@
 """
 
 import glob
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -138,6 +159,10 @@ class Config:
         self.interval_sys = max(2.0, env_float("INTERVAL_SYS", 10.0))
         self.force_temp_cmd = os.getenv("FORCE_TEMP_CMD", "0") == "1"
         self.update_version = os.getenv("UPDATE_VERSION", "").strip()
+        self.fnos_version = os.getenv("FNOS_VERSION", "").strip()
+        self.mem_mode = os.getenv("MEM_MODE", "app").strip().lower()
+        # 签名密钥：留空则用 Webhook ID（两边天然一致，零配置）
+        self.secret = os.getenv("WEBHOOK_SECRET", "").strip() or self.webhook_id
 
     def disk_entity(self, slug, kind):
         return "sensor.%s_disk_%s_%s" % (self.node, slug, kind)
@@ -205,7 +230,58 @@ def run_smartctl(dev, base_args, accept):
     return last
 
 
-def smart_identity(dev):
+def sysfs_identity(name, sys_block=None):
+    """不唤醒硬盘、纯读 sysfs 拿序列号/型号。
+
+    - NVMe：/sys/block/nvmeXn1/device/{serial,model}
+    - SCSI/SATA（AHCI 直连）：/sys/block/sdX/device/vpd_pg80 是 VPD page 0x80，
+      内容就是硬盘自己的序列号（libata 从 ATA IDENTIFY 生成，和 smartctl 读的一致）
+    - USB-SATA 桥接盘跳过（VPD 可能返回桥接芯片的序列号，和 smartctl 读到的盘体序列号
+      不同，贸然采用会导致实体 ID 变化），仍走 smartctl。
+    """
+    base = os.path.join(sys_block or "/sys/block", name)
+    serial = ""
+    model = ""
+
+    def _txt(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                return fh.read().strip()
+        except (OSError, IOError):
+            return ""
+
+    if name.startswith("nvme"):
+        serial = _txt(base + "/device/serial") or _txt(base + "/serial")
+        model = _txt(base + "/device/model") or _txt(base + "/model")
+    else:
+        try:
+            real = os.path.realpath(base)
+        except OSError:
+            real = ""
+        if "/usb" not in real:
+            try:
+                with open(base + "/device/vpd_pg80", "rb") as fh:
+                    raw = fh.read()
+                # 前 4 字节是 page 头，后面是空格填充的 ASCII 序列号
+                text = raw[4:].split(b"\x00")[0].decode("ascii", "ignore")
+                tokens = text.split()
+                cand = tokens[0] if tokens else ""  # 与 smartctl 解析一致：只取第一个词
+                if len(cand) >= 4 and all(32 < ord(c) < 127 for c in cand):
+                    serial = cand
+            except (OSError, IOError):
+                serial = ""
+    if not model:
+        model = _txt(base + "/device/model")
+    return serial, model
+
+
+def smart_identity(dev, name=""):
+    """硬盘序列号/型号：优先 sysfs（不唤醒休眠盘），拿不到再用 smartctl -i。"""
+    if name:
+        serial, model = sysfs_identity(name)
+        if serial:
+            return serial, model
+
     def ok(result):
         out = (getattr(result, "stdout", b"") or b"").lower()
         return getattr(result, "returncode", -1) == 0 and b"serial number" in out
@@ -262,7 +338,7 @@ def build_disk_infos(cfg):
         links = byid_links_for(name)
         serial, model = ("", "")
         if os.path.exists(dev):
-            serial, model = smart_identity(dev)
+            serial, model = smart_identity(dev, name)
         byid = links[0] if links else ""
         if not serial and byid:
             serial = serial_from_byid(byid)
@@ -312,29 +388,75 @@ def smart_target(info):
     return current_dev(info)
 
 
-def _standby_text_state(out):
+# smartctl -n standby 的休眠措辞（各版本略有差异）
+_STANDBY_PHRASES = (
+    "standby mode", "standby state", "is in standby", "standby (os)",
+    "sleep mode", "sleep state", "is in sleep", "spun down",
+)
+# 明确表示盘在转的措辞
+_ACTIVE_PHRASES = ("active or idle", "active/idle", "is in active", "is in idle")
+# smartctl 成功拿到盘信息的标志（能正常应答命令 => 盘一定没睡）
+_INFO_MARKERS = (
+    "=== start of information section", "=== start of smart data section",
+    "smart overall-health", "device model", "serial number",
+)
+
+
+def _parse_smartctl_power(out, returncode):
+    """解析 smartctl -n standby 输出，返回 active / standby / None（判不出）。"""
     text = (out or "").lower()
-    if ("is in standby state" in text or "in sleep mode" in text
-            or "is in sleep state" in text or "spun down" in text):
+    if any(p in text for p in _STANDBY_PHRASES):
         return "standby"
-    if ("active or idle" in text or "is in active state" in text
-            or "is in idle state" in text):
+    # 退出码 bit1(=2)：设备处于 standby/sleep 被 -n 提前退出；也包含打开失败，所以必须带休眠措辞
+    if returncode == 2 and ("standby" in text or "sleep" in text):
+        return "standby"
+    if any(p in text for p in _ACTIVE_PHRASES):
+        return "active"
+    # 退出码 0 且已打印磁盘信息段：盘正常应答了命令，说明在转
+    if returncode == 0 and any(p in text for p in _INFO_MARKERS) and "standby" not in text:
+        return "active"
+    return None
+
+
+def _hdparm_state(dev):
+    """hdparm -C 兜底（ATA/SATA 盘；镜像已装 hdparm，失败静默返回 None）。"""
+    if not dev or not os.path.exists(dev):
+        return None
+    try:
+        result = subprocess.run(["hdparm", "-C", dev], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (getattr(result, "stdout", b"") or b"").decode("utf-8", "ignore").lower()
+    m = re.search(r"drive state is:\s*([a-z/ ]+)", out)
+    if not m:
+        return None
+    val = m.group(1).strip()
+    if val.startswith("standby") or val.startswith("sleeping"):
+        return "standby"
+    if val.startswith("active"):
         return "active"
     return None
 
 
 def read_power_state(info):
+    """判断硬盘是 active 还是 standby——全程只用不会唤醒盘的手段。"""
     dev = current_dev(info)
     name = os.path.basename(dev)
+    # 1) sysfs power_state：只认明确的 active/idle/standby/sleep，其它值（unsupported 等）
+    #    一律忽略继续问 smartctl，避免把非状态字符串当成状态上报
     for path in ("/sys/block/%s/device/power_state" % name,
                  "/sys/class/block/%s/device/power_state" % name):
         try:
             with open(path, "r", encoding="ascii") as fh:
                 value = fh.read().strip().lower()
-            if value:
-                return value if value in STATE_ACTIVE or value in STATE_SLEEP else value
         except (OSError, IOError):
             continue
+        if value in STATE_ACTIVE:
+            return "active"
+        if value in STATE_SLEEP:
+            return "standby"
+    # 2) smartctl -n standby（不唤醒盘）：不带 -d / -d sat / -d ata 都试一遍
     target = smart_target(info)
     if os.path.exists(target):
         variants = [
@@ -352,18 +474,20 @@ def read_power_state(info):
                 continue
             out = (getattr(result, "stdout", b"") or b"").decode("utf-8", "ignore")
             last_out = out
-            verdict = _standby_text_state(out)
+            verdict = _parse_smartctl_power(out, getattr(result, "returncode", -1))
             if verdict == "standby":
                 return "standby"
             if verdict == "active":
                 saw_active = True
-            if getattr(result, "returncode", -1) == 2 and "standby" in out.lower():
-                return "standby"
         if saw_active:
             return "active"
+        # 3) hdparm -C 兜底
+        hd = _hdparm_state(dev)
+        if hd:
+            return hd
         warn_once("state_" + info["slug"],
-                  "[%s] 未能明确判定电源状态，按 unknown 处理: %s" %
-                  (info["slug"], last_out[:120].replace("\n", " ")))
+                  "[%s] 未能明确判定电源状态，按 unknown 处理（smartctl 原始输出: %s）" %
+                  (info["slug"], last_out[:200].replace("\n", " | ")))
     return "unknown"
 
 
@@ -435,19 +559,38 @@ def _read_text(path):
         return ""
 
 
-def read_os_version():
-    """系统版本号：优先 fnOS 版本文件，再 os-release。"""
-    for rel in ("etc/fnos-release", "etc/fnos_version", "etc/version"):
+def read_fnos_version(cfg=None):
+    """fnOS 版本号：只读飞牛自身版本文件，绝不 fallback 到 os-release(Debian)。
+
+    飞牛各版本版本文件位置不统一，做多候选探测；找到形如 x.y / x.y.z 的版本串
+    即返回。都读不到时：用 FNOS_VERSION 环境变量兜底，否则 unknown（宁可显示
+    unknown，也不显示底层 Debian 版本误导用户）。
+    """
+    override = (getattr(cfg, "fnos_version", "") if cfg else "") or os.getenv("FNOS_VERSION", "").strip()
+    if override:
+        return override[:80]
+
+    # 候选路径：飞牛版本文件 + 升级配置；刻意不包含 etc/os-release
+    candidates = (
+        "etc/fnos-release", "etc/fnos_version", "etc/fnos-version",
+        "etc/version", "etc/fnos/version", "etc/trim/version",
+        "usr/trim/etc/version", "usr/trim/version", "var/lib/fnos/version",
+        "etc/fnos_release", "etc/fnos-ver",
+    )
+    version_re = re.compile(r"(\d+\.\d+(?:\.\d+)?(?:[-.]\d+)?)")
+    for rel in candidates:
         txt = _read_text(os.path.join(HOST_ROOT, rel))
-        if txt:
-            # 取第一行、去掉 VERSION= 之类前缀
-            first = txt.splitlines()[0].strip()
-            first = re.sub(r"^(VERSION|version|VERSION_ID)\s*=\s*", "", first).strip('"\'')
-            return first[:80]
-    txt = _read_text(os.path.join(HOST_ROOT, "etc/os-release"))
-    m = re.search(r'^PRETTY_NAME\s*=\s*"([^"]+)"', txt, re.MULTILINE)
-    if m:
-        return m.group(1)[:80]
+        if not txt:
+            continue
+        for line in txt.splitlines()[:6]:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            # 去掉 KEY= 前缀与引号
+            val = re.sub(r"^[A-Za-z_][A-Za-z0-9_]*\s*=\s*", "", line).strip('"\' ')
+            m = version_re.search(val)
+            if m:
+                return m.group(1)[:40]
     return "unknown"
 
 
@@ -465,10 +608,17 @@ def read_update_version(cfg):
 
 
 class CPUSampler:
-    """两次采样 /proc/stat 计算 CPU 占用率。"""
+    """两次采样 /proc/stat 计算 CPU 占用率。
 
-    def __init__(self):
+    口径对齐飞牛/群晖面板：占用 = 1 - idle/total，**不含 iowait**。
+    因为飞牛面板把 iowait 单列、不算进 CPU 占用（群晖同定义），
+    且 web 页面展示的是一段时间平均值，这里加滑动平均平滑瞬时毛刺。
+    """
+
+    def __init__(self, window=6):
         self.prev = None
+        self.window = max(1, window)
+        self.history = []
 
     @staticmethod
     def _snapshot():
@@ -477,7 +627,7 @@ class CPUSampler:
             if line.startswith("cpu "):
                 vals = [float(x) for x in line.split()[1:]]
                 total = sum(vals)
-                idle = (vals[3] + vals[4]) if len(vals) > 4 else vals[3]
+                idle = vals[3] if len(vals) > 3 else 0.0   # 仅 idle，不含 iowait(vals[4])
                 return total, idle
         return None
 
@@ -493,10 +643,20 @@ class CPUSampler:
         self.prev = cur
         if d_total <= 0:
             return None
-        return round(max(0.0, min(100.0, (1 - d_idle / d_total) * 100)), 1)
+        instant = max(0.0, min(100.0, (1 - d_idle / d_total) * 100))
+        self.history.append(instant)
+        if len(self.history) > self.window:
+            self.history.pop(0)
+        return round(sum(self.history) / len(self.history), 1)
 
 
-def read_mem_usage():
+def read_mem_usage(mem_mode="app"):
+    """内存占用率。
+
+    app(默认，对齐飞牛面板)：used = total - free - buffers - cached，
+      即「应用实际占用」，页缓存不计入——与飞牛系统管理页显示一致。
+    available：used = total - MemAvailable（内核视角，把可回收缓存算可用）。
+    """
     txt = _read_text(os.path.join(HOST_ROOT, "proc/meminfo"))
     info = {}
     for line in txt.splitlines():
@@ -506,10 +666,14 @@ def read_mem_usage():
     total = info.get("MemTotal", 0)
     if not total:
         return None
-    avail = info.get("MemAvailable")
-    if avail is None:
-        avail = info.get("MemFree", 0) + info.get("Buffers", 0) + info.get("Cached", 0)
-    used = max(0, total - avail)
+    if mem_mode == "available":
+        avail = info.get("MemAvailable")
+        if avail is None:
+            avail = info.get("MemFree", 0) + info.get("Buffers", 0) + info.get("Cached", 0)
+        used = max(0, total - avail)
+    else:  # app —— 对齐飞牛面板
+        used = total - info.get("MemFree", 0) - info.get("Buffers", 0) - info.get("Cached", 0)
+        used = max(0, used)
     return round(used / total * 100, 1)
 
 
@@ -535,10 +699,76 @@ def read_uptime_hours():
         return None
 
 
-def read_loadavg():
-    txt = _read_text(os.path.join(HOST_ROOT, "proc/loadavg"))
-    parts = txt.split()
-    return " ".join(parts[:3]) if len(parts) >= 3 else "unknown"
+# 不计入统计的虚拟/容器网口（只统计物理网口 +  bond）
+NET_IGNORE_PREFIX = ("lo", "docker", "br-", "veth", "virbr", "vmnet", "tun", "tap",
+                     "sit", "wg", "ppp", "ifb", "dummy", "nflog", "nfqueue")
+
+
+class NetworkSampler:
+    """读 /proc/net/dev 计算系统总上下行 + 各物理网口上下行速率。
+
+    两次采样差值 / 时间差 = 每秒字节数(bytes/s)；首帧无速率返回 None。
+    HA 端据此显示 kB/s，并在属性里附带 bytes/s、Mbps。
+    """
+
+    def __init__(self):
+        self.prev = None        # {iface: (rx_bytes, tx_bytes)}
+        self.prev_ts = None
+
+    @staticmethod
+    def _counters():
+        txt = _read_text(os.path.join(HOST_ROOT, "proc/net/dev"))
+        result = {}
+        for line in txt.splitlines():
+            if ":" not in line:
+                continue
+            name, _, rest = line.partition(":")
+            name = name.strip()
+            if not name or name.startswith(NET_IGNORE_PREFIX):
+                continue
+            parts = rest.split()
+            # 格式: rx_bytes rx_packets ... tx_bytes tx_packets ...
+            if len(parts) < 16:
+                continue
+            try:
+                rx = int(parts[0])
+                tx = int(parts[8])
+            except (ValueError, IndexError):
+                continue
+            result[name] = (rx, tx)
+        return result
+
+    def sample(self):
+        cur = self._counters()
+        now = time.monotonic()
+        ifaces = {}
+        total_rx = total_tx = 0
+        have_rate = self.prev is not None and self.prev_ts is not None
+        dt = (now - self.prev_ts) if have_rate else 0.0
+
+        for name, (rx, tx) in cur.items():
+            total_rx += rx
+            total_tx += tx
+            rx_rate = tx_rate = None
+            if have_rate and dt > 0 and name in self.prev:
+                prx, ptx = self.prev[name]
+                rx_rate = max(0.0, (rx - prx) / dt)
+                tx_rate = max(0.0, (tx - ptx) / dt)
+            ifaces[name] = {
+                "rx_bytes": rx, "tx_bytes": tx,
+                "rx_bps": round(rx_rate, 1) if rx_rate is not None else None,
+                "tx_bps": round(tx_rate, 1) if tx_rate is not None else None,
+            }
+        total = {"rx_bps": None, "tx_bps": None}
+        if have_rate and dt > 0 and self.prev:
+            prx = sum(v[0] for v in self.prev.values())
+            ptx = sum(v[1] for v in self.prev.values())
+            total["rx_bps"] = round(max(0.0, (total_rx - prx) / dt), 1)
+            total["tx_bps"] = round(max(0.0, (total_tx - ptx) / dt), 1)
+
+        self.prev = cur
+        self.prev_ts = now
+        return {"total": total, "ifaces": ifaces}
 
 
 def read_volumes():
@@ -589,17 +819,13 @@ def read_volumes():
     return list(results.values())
 
 
-def classify_status(cpu, mem, load1):
-    """系统运行状态文本：正常 / 繁忙 / 高负载。"""
+def classify_status(cpu, mem):
+    """系统运行状态文本：正常 / 繁忙 / 高负载（仅按 CPU/内存，不再看负载）。"""
     vals = [v for v in (cpu, mem) if isinstance(v, (int, float))]
-    try:
-        l1 = float(load1)
-    except (TypeError, ValueError):
-        l1 = 0.0
     peak = max(vals) if vals else 0
-    if peak >= 90 or l1 >= 8:
+    if peak >= 90:
         return "高负载"
-    if peak >= 70 or l1 >= 4:
+    if peak >= 70:
         return "繁忙"
     return "正常"
 
@@ -608,25 +834,25 @@ class SystemSampler:
     def __init__(self, cfg):
         self.cfg = cfg
         self.cpu = CPUSampler()
+        self.net = NetworkSampler()
 
     def sample(self):
         cpu = self.cpu.usage()
-        mem = read_mem_usage()
+        mem = read_mem_usage(self.cfg.mem_mode)
         gpu = read_gpu_usage()
         uptime = read_uptime_hours()
-        load = read_loadavg()
-        load1 = load.split()[0] if load and load != "unknown" else "0"
-        version = read_os_version()
+        version = read_fnos_version(self.cfg)
         update = read_update_version(self.cfg)
+        network = self.net.sample()
         system = {
             "version": version,
             "update_version": update,
-            "status": classify_status(cpu, mem, load1),
+            "status": classify_status(cpu, mem),
             "cpu_usage": cpu,
             "mem_usage": mem,
             "gpu_usage": gpu,
             "uptime_hours": uptime,
-            "load_avg": load,
+            "network": network,
         }
         volumes = read_volumes()
         return system, volumes
@@ -634,21 +860,56 @@ class SystemSampler:
 
 # ---------------------------------------------------------------- Webhook 客户端
 
+# 推送失败后的指数退避：1s → 2s → 4s → 8s → 16s → 封顶 30s
+RETRY_BASE = 1.0
+RETRY_MAX = 30.0
+
+
 class HAWebhookClient:
-    """把逐实体数据 + 系统信息累积成快照，flush() 一次性 POST 到 HA webhook。"""
+    """把逐实体数据 + 系统信息累积成快照，flush() 一次性 POST 到 HA webhook。
+
+    每个请求都带签名头（HMAC-SHA256 + 时间戳 + 一次性 nonce），HA 端据此做
+    防伪造与防重放校验。推送失败进入指数退避，退避期间 flush() 直接返回，
+    不阻塞采集主循环；任一次成功后退避清零。
+    """
 
     def __init__(self, cfg):
         self.cfg = cfg
         self.node = cfg.node
         self.url = cfg.ha_url + "/api/webhook/" + cfg.webhook_id
+        self.secret = cfg.secret
         self.disks = {}
         self.summary = {}
         self.system = {}
         self.volumes = []
         self._dirty = False
-        self.timeout = 5
+        self.timeout = 3
+        self._fail_count = 0
+        self._next_retry = 0.0
         self._disk_prefix = "sensor.%s_disk_" % cfg.node
         self._sum_prefix = "sensor.%s_disks_" % cfg.node
+
+    @staticmethod
+    def sign(key, timestamp, nonce, body):
+        """与 HA 集成 auth.py 的 sign_payload 保持一致。"""
+        msg = timestamp.encode("utf-8") + b"\n" + nonce.encode("utf-8") + b"\n" + body
+        return hmac.new(key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+    def _signed_headers(self, data):
+        ts = str(int(time.time()))
+        nonce = secrets.token_hex(12)
+        return {
+            "Content-Type": "application/json",
+            "X-FNOS-Timestamp": ts,
+            "X-FNOS-Nonce": nonce,
+            "X-FNOS-Signature": self.sign(self.secret, ts, nonce, data),
+        }
+
+    def _schedule_retry(self, now):
+        self._fail_count += 1
+        delay = min(RETRY_MAX, RETRY_BASE * (2 ** (self._fail_count - 1)))
+        self._next_retry = now + delay
+        LOG.debug("webhook 推送失败（连续第 %d 次），%.0f 秒后重试", self._fail_count, delay)
 
     def publish(self, entity_id, value, attributes=None):
         attrs = attributes or {}
@@ -671,7 +932,7 @@ class HAWebhookClient:
             self._dirty = True
         elif entity_id.startswith(self._sum_prefix):
             key = entity_id[len(self._sum_prefix):]
-            if key in ("active_count", "max_temp"):
+            if key == "active_count":
                 self.summary[key] = value
                 self._dirty = True
         return True
@@ -684,6 +945,9 @@ class HAWebhookClient:
     def flush(self):
         if not self._dirty:
             return True
+        now = time.monotonic()
+        if now < self._next_retry:
+            return False  # 退避中：不阻塞主循环，等下一次机会
         payload = {
             "node": self.node,
             "disks": list(self.disks.values()),
@@ -694,20 +958,32 @@ class HAWebhookClient:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             self.url, data=data,
-            headers={"Content-Type": "application/json"}, method="POST")
+            headers=self._signed_headers(data), method="POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 resp.read()
+            if self._fail_count:
+                LOG.info("HA webhook 已恢复接收（此前连续失败 %d 次）", self._fail_count)
             self._dirty = False
+            self._fail_count = 0
+            self._next_retry = 0.0
             return True
         except urllib.error.HTTPError as exc:
-            exc.read()
+            try:
+                exc.read()
+            except Exception:
+                pass
             if exc.code == 404:
                 warn_once("wh_404", "HA webhook 未找到(404)：请确认集成里的 Webhook ID 与容器的一致")
+            elif exc.code == 401:
+                warn_once("wh_401", "HA 拒收(401)：签名/时间校验失败。请确认 HA 集成与采集器都是 v0.2.4、"
+                                    "两边 Webhook ID 与 WEBHOOK_SECRET 一致、两台设备时间相差 <120 秒")
             else:
                 LOG.warning("HA webhook 失败: HTTP %s", exc.code)
+            self._schedule_retry(now)
         except (urllib.error.URLError, OSError) as exc:
-            warn_once("wh_unreach", "HA 不可达(webhook): %s" % exc)
+            warn_once("wh_unreach", "HA 不可达(webhook): %s（将按指数退避自动重试，最长 30 秒一次）" % exc)
+            self._schedule_retry(now)
         return False
 
     def check(self):
@@ -764,16 +1040,9 @@ class Collector:
     def _publish_summary(self, force=False):
         states = [self.last_state.get(i["slug"], "unknown") for i in self.summary_infos]
         active = sum(1 for s in states if s in ACTIVE_WORDS)
-        temps = []
-        for i in self.summary_infos:
-            slug = i["slug"]
-            if self.last_state.get(slug) in ACTIVE_WORDS and isinstance(self.last_temp.get(slug), (int, float)):
-                temps.append(self.last_temp[slug])
-        max_temp = max(temps) if temps else "unknown"
-        for name, value in (("active_count", active), ("max_temp", max_temp)):
-            if force or self.last_summary.get(name) != value:
-                self.client.publish(self.cfg.summary_entity(name), value, {})
-                self.last_summary[name] = value
+        if force or self.last_summary.get("active_count") != active:
+            self.client.publish(self.cfg.summary_entity("active_count"), active, {})
+            self.last_summary["active_count"] = active
 
     def announce(self):
         for info in self.infos:
@@ -826,7 +1095,7 @@ def main(argv=None):
         level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    LOG.info("===== fnos_collector v0.2.3 系统信息版 启动（看到这行才是新镜像）=====")
+    LOG.info("===== fnos_collector v0.2.4 安全加固版 启动（看到这行才是新镜像）=====")
     cfg = Config()
 
     # 醒目打印 Webhook ID —— 用户复制到 HA 集成的就是它
@@ -854,7 +1123,7 @@ def main(argv=None):
         LOG.info("  [%d] %s -> sensor.%s_disk_%s_* (型号 %s, %s)",
                  i, os.path.basename(info["dev"]), cfg.node, info["slug"], info["model"], tag)
     LOG.info("系统信息将从 %s 读取（需挂载 /:/host:ro）", HOST_ROOT)
-    LOG.info("HA=%s 节点=%s 状态周期=%.1fs 温度周期=%.1fs 系统周期=%.1fs 推送=webhook",
+    LOG.info("HA=%s 节点=%s 状态周期=%.1fs 温度周期=%.1fs 系统周期=%.1fs 推送=webhook(HMAC签名+防重放, 失败指数退避)",
              cfg.ha_url, cfg.node, cfg.interval_state, cfg.interval_temp, cfg.interval_sys)
 
     client = HAWebhookClient(cfg)
@@ -900,10 +1169,12 @@ def main(argv=None):
             if now >= next_sys:
                 system, volumes = sampler.sample()
                 client.set_system(system, volumes)
-                LOG.info("系统：版本 %s / 待升级 %s / 状态 %s / CPU %s%% / 内存 %s%% / GPU %s%% / 存储池 %d",
-                         system.get("version"), system.get("update_version"), system.get("status"),
+                net_total = (system.get("network") or {}).get("total") or {}
+                LOG.info("系统：版本 %s / 状态 %s / CPU %s%% / 内存 %s%% / GPU %s%% / 存储池 %d / 流量 ↓%s ↑%s B/s",
+                         system.get("version"), system.get("status"),
                          system.get("cpu_usage"), system.get("mem_usage"),
-                         system.get("gpu_usage"), len(volumes))
+                         system.get("gpu_usage"), len(volumes),
+                         net_total.get("rx_bps"), net_total.get("tx_bps"))
                 next_sys = now + cfg.interval_sys
                 dirty = True
             if dirty:
