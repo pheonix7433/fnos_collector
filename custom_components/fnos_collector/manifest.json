@@ -6,9 +6,9 @@
   "config_flow": true,
   "dependencies": ["webhook"],
   "documentation": "https://github.com/pheonix7433/fnos_collector",
-  "issue_tracker": "https://github.com/pheonix7433/fnos_collector/issues",
   "integration_type": "hub",
   "iot_class": "local_push",
+  "issue_tracker": "https://github.com/pheonix7433/fnos_collector/issues",
   "requirements": [],
   "version": "0.2.3"
 }
