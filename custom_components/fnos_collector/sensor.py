@@ -1,9 +1,11 @@
 """fnOS Collector sensor 平台。
 
+v0.2.6：CPU 温度实体（读到才显示值）；总上下行固定创建不再依赖首帧时序；
+        系统版本改回实体名「系统版本」，fnOS 前缀加到状态值上。
 v0.2.5：实体按类别归入多个「设备」，HA 设备页按设备分组展示，
 不再用「1 系统 / 2 网络 / 3 空间 / 4 硬盘」数字名前缀排序：
-  主设备 fnOS NAS：系统版本(fnOS 前缀) / 运行状态 / CPU / 内存 / 内存大小 /
-                   GPU(读到才建) / 运行时长
+  主设备 fnOS NAS：系统版本(值带 fnOS 前缀) / 运行状态 / CPU / 内存 / 内存大小 /
+                   CPU 温度 / GPU(读到才建) / 运行时长
   子设备 fnOS 网络：总下行 / 总上行 / 各物理网口上下行（kB/s，属性带 bytes/s 与 Mbps）
   子设备 fnOS 存储：每个存储池 空间大小(GB) + 占用率(%)（按 st_dev 去重）
   子设备 fnOS 硬盘：每块物理硬盘 状态 + 温度；汇总（活跃硬盘数量）
@@ -40,7 +42,9 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
     entities.append(FNOSSummarySensor(runtime, "active_count"))
     entities.extend(factory("system", None))               # 系统固定实体
-    entities.extend(runtime.discover_entity_extras(factory))  # GPU(读到才建) + 网络流量
+    # v0.2.6：总上下行固定创建，不再依赖首帧 network 时序，杜绝「一个网络实体都没有」
+    entities.extend(factory("net_total", None))
+    entities.extend(runtime.discover_entity_extras(factory))  # GPU(读到才建) + 各网口流量
     for slug in list(runtime.disks):
         entities.extend(factory("disk", slug))             # 已有硬盘
     for name in list(runtime.volumes):
@@ -188,11 +192,12 @@ class FNOSSensor(_RefreshEntity):
 
 # key -> (中文名, 图标, 单位, 是否数值)
 _SYSTEM_META = {
-    "version":       ("fnOS 系统版本",    "mdi:information-outline", None, False),
+    "version":       ("系统版本",         "mdi:information-outline", None, False),
     "status":        ("运行状态",         "mdi:server",              None, False),
     "cpu_usage":     ("CPU 占用率",       "mdi:cpu-64-bit",          "%",   True),
     "mem_usage":     ("内存占用率",       "mdi:memory",              "%",   True),
     "mem_total_gb":  ("内存大小",         "mdi:memory",              "GB",  True),
+    "cpu_temp":      ("CPU 温度",         "mdi:thermometer",         "°C",  True),
     "gpu_usage":     ("GPU 占用率",       "mdi:expansion-card",      "%",   True),
     "uptime_hours":  ("运行时长",         "mdi:clock-outline",       "h",   True),
 }
@@ -218,11 +223,13 @@ class FNOSSystemSensor(_RefreshEntity):
         self._attr_device_info = _device_info(runtime, "system")
         if unit:
             self._attr_native_unit_of_measurement = unit
-        if key in ("cpu_usage", "mem_usage", "gpu_usage", "uptime_hours"):
+        if key in ("cpu_usage", "mem_usage", "gpu_usage", "uptime_hours", "cpu_temp"):
             self._attr_state_class = SensorStateClass.MEASUREMENT
         if key == "mem_total_gb":
             self._attr_device_class = SensorDeviceClass.DATA_SIZE
             self._attr_state_class = SensorStateClass.MEASUREMENT
+        if key == "cpu_temp":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
 
     # ---- 升级提示：仅「系统版本」实体有；无升级/已升级则完全不显示 ----
     def _upgrade_info(self) -> tuple[bool, str, str]:
@@ -253,15 +260,25 @@ class FNOSSystemSensor(_RefreshEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        available, latest, current = self._upgrade_info()
-        if not available:
-            return {"update_available": False}
-        return {
-            "update_available": True,
-            "latest_version": latest,
-            "current_version": current,
-            "upgrade_hint": f"🆕 发现新版本 {latest}（当前 {current}），建议升级",
-        }
+        attrs: dict[str, Any] = {}
+        # 系统版本：升级提示
+        if self._key == "version":
+            available, latest, current = self._upgrade_info()
+            if available:
+                attrs.update({
+                    "update_available": True,
+                    "latest_version": latest,
+                    "current_version": current,
+                    "upgrade_hint": f"🆕 发现新版本 {latest}（当前 {current}），建议升级",
+                })
+            else:
+                attrs["update_available"] = False
+        # 内存占用率：附带另一口径值，方便和飞牛面板数值对比
+        if self._key == "mem_usage":
+            alt = self._runtime.system.get("mem_usage_alt")
+            if alt is not None:
+                attrs["另一口径占用率"] = _to_float(alt)
+        return attrs
 
     @property
     def native_value(self):
@@ -270,6 +287,12 @@ class FNOSSystemSensor(_RefreshEntity):
             return _to_float(value)
         if _is_missing(value):
             return None
+        # v0.2.6：fnOS 前缀加到「版本号」值前面，而不是实体名字上
+        if self._key == "version":
+            text = str(value).strip()
+            if not text.lower().startswith("fnos"):
+                return f"fnOS {text}"
+            return text
         return str(value)
 
 

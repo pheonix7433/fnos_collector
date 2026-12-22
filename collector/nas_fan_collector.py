@@ -3,7 +3,13 @@
 """
 飞牛 NAS 状态采集器  ->  Home Assistant webhook（无需 MQTT，无需令牌）
 
-核心特性（v0.2.5）：
+核心特性（v0.2.6）：
+  v0.2.6 实时性/温度修正：
+         · CPU 去掉 3 秒滑动平均，直接返回每秒瞬时值（飞牛面板波动不再被抹平），
+           数据仍是 /proc/stat 真实 jiffies 差值；CPU_MODE=all 可切含 iowait 口径；
+         · 新增 CPU 温度实体（thermal_zone + hwmon，取合理最大值）；
+         · 默认排除 vol00/vol01/vol02 系统卷（VOLUME_INCLUDE 可覆盖）；
+         · 内存占用率附带另一口径值供 HA 端属性对比；
   v0.2.5 CPU/网络/空间修正：
          · CPU 占用率改为真正「不含 iowait」口径 1-(idle+iowait)/total
            （飞牛官方明确 CPU 使用率不含 io 等待），并改为每秒采样 + 3 秒滑动平均，
@@ -617,19 +623,23 @@ def read_update_version(cfg):
 
 
 class CPUSampler:
-    """两次采样 /proc/stat 计算 CPU 占用率。
+    """两次采样 /proc/stat 计算 CPU 占用率（瞬时值，贴近飞牛面板的真实波动）。
 
-    口径对齐飞牛面板：飞牛官方明确「CPU 使用率不包含 io 等待」（与群晖一致）。
-    即占用 = 1 - (idle + iowait)/total，iowait 不算进 busy。
-    /proc/stat 的 cpu 行字段依次为 user nice system idle iowait irq softirq ...
-    v0.2.4 误用 1-idle/total（把 iowait 算进 busy），v0.2.5 修正。
-    采样频率跟随状态轮询（每秒），滑动窗口 3 秒，贴近资源监控页实时值。
+    数据完全来自宿主机 /proc/stat 的 jiffies 差值，不是估算/假数据。
+    默认口径对齐飞牛面板：飞牛官方「CPU 使用率不含 io 等待」，
+      即 1 - (idle + iowait)/total（与群晖一致）。
+    CPU_MODE=all 时切到 1 - idle/total（iowait 算 busy，top 口径），
+      供个别飞牛版本面板口径不同时手动对齐。
+
+    v0.2.6 关键修正：去掉 v0.2.5 的 3 秒滑动平均。平均值把面板上的尖峰
+      抹平，导致 HA 曲线几乎不动、看起来像假数据；改为直接返回每秒瞬时值。
     """
 
     def __init__(self, window=3):
         self.prev = None
-        self.window = max(1, window)
-        self.history = []
+        self.window = max(1, window)  # 保留参数供测试兼容，不再用于平滑
+        self.mode = os.getenv("CPU_MODE", "noidle").strip().lower()
+        self.history = []             # 保留供诊断，不参与返回值
 
     @staticmethod
     def _snapshot():
@@ -640,7 +650,7 @@ class CPUSampler:
                 total = sum(vals)                       # 含 iowait 的全部 jiffies
                 idle = vals[3] if len(vals) > 3 else 0.0
                 iowait = vals[4] if len(vals) > 4 else 0.0
-                return total, idle + iowait             # 空闲侧 = idle + iowait
+                return total, idle, iowait              # 拆开，口径由 mode 决定
         return None
 
     def usage(self):
@@ -652,14 +662,18 @@ class CPUSampler:
             return None
         d_total = cur[0] - self.prev[0]
         d_idle = cur[1] - self.prev[1]
+        d_iowait = cur[2] - self.prev[2]
         self.prev = cur
         if d_total <= 0:
             return None
-        instant = max(0.0, min(100.0, (1 - d_idle / d_total) * 100))
+        idle_side = d_idle if self.mode == "all" else d_idle + d_iowait
+        instant = max(0.0, min(100.0, (1 - idle_side / d_total) * 100))
         self.history.append(instant)
         if len(self.history) > self.window:
             self.history.pop(0)
-        return round(sum(self.history) / len(self.history), 1)
+        LOG.debug("CPU 采样 Δtotal=%.0f Δidle=%.0f Δiowait=%.0f mode=%s 瞬时=%.1f%%",
+                  d_total, d_idle, d_iowait, self.mode, instant)
+        return round(instant, 1)
 
 
 def read_mem_usage(mem_mode="app"):
@@ -711,6 +725,56 @@ def read_gpu_usage():
         except (OSError, IOError, ValueError):
             continue
     return round(sum(vals) / len(vals), 1) if vals else None
+
+
+def read_cpu_temp():
+    """CPU 温度（°C）：多源兜底，取所有合理读数里的最大值。
+
+    数据源优先级：
+      1) /sys/class/thermal/thermal_zone*/temp（毫摄氏度）+ type 过滤 CPU/SoC；
+      2) /sys/class/hwmon/hwmon*/temp*_input（毫摄氏度）+ name 过滤 CPU 传感器；
+      3) coretemp/k10temp 驱动常见，AMD/Intel 都覆盖。
+    读不到返回 None（HA 端不建实体）。温度须在 0~120°C 之间才算有效，
+    排除电池/硬盘等被误纳入的传感器。
+    """
+    vals = []
+    # 1) thermal_zone：type 里含 cpu/soc/package/x86_pkg 的才算 CPU
+    for path in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+        try:
+            zone = os.path.dirname(path)
+            type_path = os.path.join(zone, "type")
+            ztype = ""
+            if os.path.isfile(type_path):
+                with open(type_path, "r", encoding="ascii", errors="ignore") as fh:
+                    ztype = fh.read().strip().lower()
+            if not any(k in ztype for k in ("cpu", "soc", "package", "pkg", "x86_pkg")):
+                continue
+            with open(path, "r", encoding="ascii") as fh:
+                milli = int(fh.read().strip())
+            c = milli / 1000.0
+            if 0 < c <= 120:
+                vals.append(c)
+        except (OSError, IOError, ValueError):
+            continue
+    # 2) hwmon：name 含 coretemp/k10temp/cpu 的芯片
+    for path in glob.glob("/sys/class/hwmon/hwmon*/temp*_input"):
+        try:
+            chip = os.path.dirname(path)
+            name_path = os.path.join(chip, "name")
+            cname = ""
+            if os.path.isfile(name_path):
+                with open(name_path, "r", encoding="ascii", errors="ignore") as fh:
+                    cname = fh.read().strip().lower()
+            if not any(k in cname for k in ("coretemp", "k10temp", "cpu", "zen")):
+                continue
+            with open(path, "r", encoding="ascii") as fh:
+                milli = int(fh.read().strip())
+            c = milli / 1000.0
+            if 0 < c <= 120:
+                vals.append(c)
+        except (OSError, IOError, ValueError):
+            continue
+    return round(max(vals), 1) if vals else None
 
 
 def read_uptime_hours():
@@ -794,19 +858,29 @@ class NetworkSampler:
         return {"total": total, "ifaces": ifaces}
 
 
+# 飞牛系统保留卷（系统自身占用，不是用户存储空间），v0.2.6 起默认不建实体。
+# 用户若想强制显示某个卷，可用 VOLUME_INCLUDE 覆盖（逗号分隔名字，如 vol01,vol02）。
+VOLUME_SYSTEM_NAMES = {"vol00", "vol01", "vol02"}
+
+
 def read_volumes():
     """存储池大小与占用率：按文件系统设备号(st_dev)去重。
 
     飞牛 btrfs 存储池会把同一个池挂到 /vol00 /vol01 /vol02 等多个路径
     （或 /vol1 + /vol1/共享文件夹），statvfs 返回完全相同的数据。v0.2.5
-    用 st_dev 去重：指向同一文件系统只保留第一个（排序后 vol00/vol1），
-    避免「空间」区域出现多个重复的相同实体。
+    用 st_dev 去重：指向同一文件系统只保留第一个，避免重复实体。
+    v0.2.6：vol00/vol01/vol02 是飞牛系统保留卷，不该作为用户存储显示，
+      默认排除（VOLUME_INCLUDE 可覆盖）。
     """
+    include = set(x.strip() for x in os.getenv("VOLUME_INCLUDE", "").split(",") if x.strip())
     results = {}
     seen_dev = set()
     # 1) 常见飞牛存储池挂载点 /vol00 /vol1 /vol2 ...
     for path in sorted(glob.glob(os.path.join(HOST_ROOT, "vol[0-9]*"))):
         if not os.path.isdir(path):
+            continue
+        name = os.path.basename(path)
+        if name in VOLUME_SYSTEM_NAMES and name not in include:
             continue
         try:
             st = os.statvfs(path)
@@ -889,7 +963,9 @@ class SystemSampler:
     def sample(self):
         cpu = self._cpu_latest if self._cpu_latest is not None else self.cpu.usage()
         mem = read_mem_usage(self.cfg.mem_mode)
+        mem_alt = read_mem_usage("available" if self.cfg.mem_mode == "app" else "app")
         gpu = read_gpu_usage()
+        cpu_temp = read_cpu_temp()
         uptime = read_uptime_hours()
         version = read_fnos_version(self.cfg)
         update = read_update_version(self.cfg)
@@ -900,8 +976,10 @@ class SystemSampler:
             "status": classify_status(cpu, mem),
             "cpu_usage": cpu,
             "mem_usage": mem,
+            "mem_usage_alt": mem_alt,     # 另一种口径，供 HA 端属性对比
             "mem_total_gb": self._mem_total,
             "gpu_usage": gpu,
+            "cpu_temp": cpu_temp,         # v0.2.6：CPU 温度
             "uptime_hours": uptime,
             "network": network,
         }
@@ -1146,7 +1224,7 @@ def main(argv=None):
         level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    LOG.info("===== fnos_collector v0.2.5 口径修正版 启动（看到这行才是新镜像）=====")
+    LOG.info("===== fnos_collector v0.2.6 实时性/温度版 启动（看到这行才是新镜像）=====")
     cfg = Config()
 
     # 醒目打印 Webhook ID —— 用户复制到 HA 集成的就是它

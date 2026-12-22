@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect fnOS Collector",
-        "description": "Copy the Webhook ID from the collector container log or the random ID generator and paste it below. The integration will wait for collector data in the background (up to {timeout} seconds); data must arrive and pass signature verification. Make sure the container is running, both IDs match, and the collector is v0.2.5 or newer.",
+        "description": "Copy the Webhook ID from the collector container log or the random ID generator and paste it below. The integration will wait for collector data in the background (up to {timeout} seconds); data must arrive and pass signature verification. Make sure the container is running, both IDs match, and the collector is v0.2.6 or newer.",
         "data": {
           "webhook_id": "Webhook ID (must match container)",
           "node": "Node prefix (must match container NODE)",
@@ -13,7 +13,7 @@
     },
     "error": {
       "no_data": "No collector data received within {timeout} seconds (ID entered: {webhook_id}). Make sure the container is running and the Webhook ID matches exactly, then retry.",
-      "auth_failed": "A request arrived but signature verification failed. Check: 1) the collector image is v0.2.5 or newer (older ones send no signature and are rejected); 2) Webhook ID and signing secret (WEBHOOK_SECRET) match on both sides; 3) clocks on the NAS and HA differ by less than 2 minutes (enable NTP)."
+      "auth_failed": "A request arrived but signature verification failed. Check: 1) the collector image is v0.2.6 or newer (older ones send no signature and are rejected); 2) Webhook ID and signing secret (WEBHOOK_SECRET) match on both sides; 3) clocks on the NAS and HA differ by less than 2 minutes (enable NTP)."
     },
     "abort": {
       "already_configured": "This Webhook ID is already configured"

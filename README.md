@@ -57,10 +57,12 @@ fnOS Collector 换了一条路：
 镜像托管在 **GHCR**（GitHub 的免费镜像仓库，跟着仓库走），地址形如：
 
 ```
-ghcr.io/pheonix7433/fnos_collector:0.2.5
+ghcr.io/pheonix7433/fnos_collector:0.2.6
 ```
 
-> **v0.2.5 本次修正**：CPU 占用率改为真正「不含 iowait」口径并每秒采样（贴近飞牛资源监控页）；网络流量首帧即显示 0（不再是 unknown）；存储池按设备号去重（vol00/vol01/vol02 同一池只显示一个）；新增「内存大小」实体；实体改为按 **fnOS NAS / 网络 / 存储 / 硬盘 四个设备** 分组（去掉原来的「1 系统 / 2 网络…」数字前缀）。升级后所有实体 ID 不变，不打断自动化。
+> **v0.2.6 本次修正**：CPU 占用率去掉 3 秒滑动平均、改为每秒瞬时值（飞牛面板上的波动不再被抹平，数据仍是 `/proc/stat` 真实差值）；新增 **CPU 温度** 实体；默认排除 vol00/vol01/vol02 系统保留卷（不再当作用户存储显示）；网络总上下行改为固定创建（不再因首帧时序缺失）；系统版本实体的 `fnOS` 前缀改到状态值上（实体名恢复为「系统版本」）；内存占用率附带另一口径属性便于对比。升级后原有实体 ID 不变，不打断自动化。
+>
+> **v0.2.5 修正**：CPU 改为「不含 iowait」口径并每秒采样；网络首帧显示 0；存储池按设备号去重；新增「内存大小」实体；实体按 **fnOS NAS / 网络 / 存储 / 硬盘 四个设备** 分组。
 
 
 ### HA 与飞牛分处两台设备（同一局域网）
@@ -101,7 +103,7 @@ docker logs -f fnos_collector
 
 日志开头会看到本机的 Webhook ID（方式 A 自动生成时）、自动发现的硬盘数量，以及系统信息读取方式。**记下这个 Webhook ID，下一步配置集成要用。**
 
-> v0.2.4 起请求带 HMAC 签名防伪造/防重放，签名密钥默认就是 Webhook ID（不用配）。想更强可以两边同时指定一个独立密钥：compose 里填 `WEBHOOK_SECRET`，HA 集成添加时「签名密钥」一栏填同一个值。**采集器镜像与 HA 集成必须都为 v0.2.5**，只升一边会被 401 拒收。
+> v0.2.4 起请求带 HMAC 签名防伪造/防重放，签名密钥默认就是 Webhook ID（不用配）。想更强可以两边同时指定一个独立密钥：compose 里填 `WEBHOOK_SECRET`，HA 集成添加时「签名密钥」一栏填同一个值。**采集器镜像与 HA 集成必须都为 v0.2.6**，只升一边会被 401 拒收。
 
 #### 第 2 步：在 HA 安装集成（填入 Docker 上拿到的 ID）
 
@@ -138,7 +140,7 @@ compose 里挂了三个卷：
 **① 认证：知道 Webhook 地址就能伪造数据？**
 - 隐患：HA 的 webhook 路由本身不鉴权，知道 `http://HA:8123/api/webhook/<ID>` 就能往里推数据（比如伪造硬盘高温去触发你的风扇自动化）。
 - 已做（v0.2.4）：每个请求必须带签名头 `X-FNOS-Signature = HMAC-SHA256(密钥, 时间戳 + nonce + 请求体)`，密钥默认就是 Webhook ID（两边天然一致、零配置），也可以用 `WEBHOOK_SECRET` / 集成里的「签名密钥」单独指定。**没带签名或签名不对的请求直接 401 拒收**，没有“放行旧版”的后门。ID 本身是 `fnos_` + 12 位随机 hex（48 bit），猜不出来。
-- 注意：**采集器镜像和 HA 集成必须同时是 v0.2.5**——旧版采集器不带签名会被拒（采集器日志提示 401，集成日志写明原因）；只升集成不升镜像，添加集成时会提示“签名校验未通过”。
+- 注意：**采集器镜像和 HA 集成必须同时是 v0.2.6**——旧版采集器不带签名会被拒（采集器日志提示 401，集成日志写明原因）；只升集成不升镜像，添加集成时会提示“签名校验未通过”。
 
 **② 重放攻击：把抓到的请求原样再发一遍**
 - 已做（v0.2.4）：每个请求带 `X-FNOS-Timestamp`（Unix 秒）和一次性随机 `X-FNOS-Nonce`。集成端要求：时间戳必须在 **±120 秒**内；签名必须匹配；同一个 nonce 在 **300 秒**内只能出现一次（内存去重，最多记 4096 条，防刷爆）。过期包、改过的包、同一份数据重放都会被拒。
@@ -171,11 +173,13 @@ compose 里挂了三个卷：
 - **休眠盘状态错误或还有温度**：贴出该盘 `smartctl -n standby` 的输出检查；确认容器是 privileged 模式或有该盘 devices 映射。
 - **某盘状态一直不可用**：确认容器能访问该块设备，`docker logs` 搜该盘查看 smartctl 报错。
 - **GPU 占用率**：读得到才建实体（AMD 等暴露 `gpu_busy_percent` 的核显/独显）；读不到**不会出现该实体**，也不会有 unavailable 占位。
+- **容器开不了自启动 / 飞牛 Docker 界面保存自启动报 unknown error**：这是飞牛 Docker UI 对 compose 托管容器（尤其 host 网络 + 特权模式）改自启动的已知毛病，不是配置错。compose 里已写 `restart: always`，容器本身就会开机自启，UI 那个开关不用管。若一定要用命令确认，SSH 到飞牛执行 `docker update --restart=always fnos_collector` 即可（立刻生效、重启保留）。
 - **系统版本显示 unknown / 想手动指定**：采集器自动探测不到 fnOS 版本文件时，`docker-compose.ghcr.yml` 里填 `FNOS_VERSION`（如 `0.9.18`）重启即可。
-- **CPU / 内存和飞牛面板有细微出入**：飞牛面板的 CPU 不含 iowait 且取一段时间平均、内存不含页缓存；本采集器已按同口径计算并做滑动平均，仍可能有 1～2% 的采样时刻差异，属正常。
+- **CPU 占用率和飞牛面板有出入 / 波动对不上**：v0.2.6 已去掉滑动平均，直接返回每秒瞬时值，曲线波动应与飞牛面板接近；数据来自宿主机 `/proc/stat` 的真实 jiffies 差值，不是估算。默认口径 `1-(idle+iowait)/total`（不含 iowait，对齐飞牛官方）。若你的飞牛版本面板口径不同，可在 compose 加 `CPU_MODE: "all"` 切成含 iowait（top 口径）再对比。仍想看原始差值可把 `LOG_LEVEL` 设为 `DEBUG`，日志里会打印每次采样的 Δjiffies。
+- **内存占用和内存大小略有出入**：内存大小按 MemTotal 换算 GiB（1 GiB=1024 MiB），飞牛面板可能按 GB（1 GB=1000 MB）显示，所以数字会差几个百分点，属正常。占用率默认「应用占用」`total-free-buffers-cached`（对齐飞牛面板）；「内存占用率」实体的属性里有「另一口径占用率」（MemAvailable 口径）可直接对比，也可用 `MEM_MODE: "available"` 切换主口径。
 - **改了 Webhook ID**：HA 集成不支持直接改 ID，删掉重新添加；采集器同步改 `WEBHOOK_ID` 并重启。用自动生成的 ID 则不用管（存 `/data/webhook_id`，重启不变）。
 - **实体全部变成 `unavailable`**：采集器超过 90 秒没推送。依次查：①`docker ps` 看 `fnos_collector` 容器是否在跑；②`docker logs --tail 50 fnos_collector` 看是否有 401/连接失败；③HA 日志搜「fnOS 采集器」。恢复推送后会自动变回正常。
-- **采集器日志报 401 / 添加集成提示“签名校验未通过”**：签名没对上。确认三点：①采集器镜像和 HA 集成都已升级到 v0.2.5（旧镜像不带签名头必被拒）；②两边 Webhook ID 完全一致；③如果配了 `WEBHOOK_SECRET`，集成里的「签名密钥」要填同一个值（没配则都留空，自动用 Webhook ID 当密钥）。另外检查飞牛和 HA 的时间是否相差超过 2 分钟（开启 NTP）。
+- **采集器日志报 401 / 添加集成提示“签名校验未通过”**：签名没对上。确认三点：①采集器镜像和 HA 集成都已升级到 v0.2.6（旧镜像不带签名头必被拒）；②两边 Webhook ID 完全一致；③如果配了 `WEBHOOK_SECRET`，集成里的「签名密钥」要填同一个值（没配则都留空，自动用 Webhook ID 当密钥）。另外检查飞牛和 HA 的时间是否相差超过 2 分钟（开启 NTP）。
 - **休眠盘状态一直显示 `unknown`**：看采集器日志 `docker logs fnos_collector | grep 未能明确判定` 会打印该盘 smartctl 的原始输出；再对照 `docker exec fnos_collector smartctl -n standby /dev/sdX` 的输出排查（盘符可在采集器启动日志的发现列表里看到）。
 
 ### 自己构建 / 修改脚本
@@ -200,10 +204,10 @@ docker compose build --no-cache
 1. 仓库 Settings → Actions → General → Workflow permissions 选 **Read and write**。
 2. 打 tag 推送（Dockerfile 不用动）：
    ```bash
-   git tag v0.2.5 && git push origin v0.2.5
+   git tag v0.2.6 && git push origin v0.2.6
    ```
-   Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.5` 和 `:latest`。
-   若该 tag 已推送过、之后又改了代码（比如这次修 Dockerfile），不必强推 tag——在 Actions 页面点「Run workflow」，分支选 `main`，`version` 填 `0.2.5` 手动跑一次即可覆盖同版本镜像。
+   Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.6` 和 `:latest`。
+   若该 tag 已推送过、之后又改了代码，不必强推 tag——在 Actions 页面点「Run workflow」，分支选 `main`，`version` 填 `0.2.6` 手动跑一次即可覆盖同版本镜像。
 3. 到仓库 Packages 页把该 package 可见性设为 **Public**，别人才能免登录 `docker pull`。
 4. 把 `docker-compose.ghcr.yml` 里的 `image:` 地址改成你的实际 GHCR 地址，随仓库一起发布。
 
@@ -218,8 +222,9 @@ docker compose build --no-cache
 - **硬盘状态与温度**：自动发现 NAS 上所有物理盘，逐块上报状态（`active`/`idle`/`standby`/`sleep`）和温度。实体 ID 绑定硬盘序列号，盘符漂移不错位。休眠盘只报状态、不读温度（避免唤醒）。
   - `sensor.nas_disk_<序列号>_state`
   - `sensor.nas_disk_<序列号>_temp`
-- **`fnOS NAS` 设备 · 系统运行信息**：fnOS 系统版本（带升级提示）、运行状态、CPU / 内存 / GPU 占用率、运行时长。
+- **`fnOS NAS` 设备 · 系统运行信息**：系统版本（状态值形如 `fnOS 0.9.18`，带升级提示）、运行状态、CPU / 内存 / GPU 占用率、CPU 温度、内存大小、运行时长。
   - `sensor.nas_sys_version`、`sensor.nas_sys_status`、`sensor.nas_sys_cpu_usage`、`sensor.nas_sys_mem_usage`、`sensor.nas_sys_uptime_hours`、`sensor.nas_sys_mem_total_gb`（内存大小 GB）
+  - `sensor.nas_sys_cpu_temp`（**CPU 温度 °C**，读不到时显示 unknown；从 thermal_zone / hwmon 读取）
   - `sensor.nas_sys_gpu_usage`（**仅当采集器读得到 GPU 占用时才创建**，读不到就不显示）
 - **`fnOS 网络` 设备 · 网络流量**：系统总上下行 + 各物理网口上下行（单位 kB/s，属性里带 bytes/s 和 Mbps；自动过滤 lo / docker / veth / br- 等虚拟网口）。
   - `sensor.nas_net_total_rx` / `sensor.nas_net_total_tx`、`sensor.nas_net_<网口>_rx` / `..._tx`
@@ -252,5 +257,5 @@ HA 里的 系统 / 网络 / 空间 / 硬盘 四类实体 → 供你自己的卡�
 - **纯读、单向推送**：采集器只读 NAS 的 sysfs / procfs 和 smartctl，通过一次带签名的 HTTP POST 把快照推给 HA webhook；不需要 HA 反向访问 NAS，也不需要令牌。每次请求带 HMAC-SHA256 签名、时间戳、一次性 nonce，HA 端做时间窗（±120s）+ nonce 去重（300s）校验，防伪造、防重放；推送失败按指数退避重试（封顶 30s）；90 秒无数据由集成把实体置为 `unavailable`。
 - **稳定实体绑定**：硬盘统一从 `/dev/disk/by-id` 取物理序列号（WWN/型号）生成实体 ID，不依赖 `sda`/`sdb` 这类会漂移的盘符。
 - **休眠保护的判定（v0.2.4 加固）**：飞牛的盘在 SAT 转换层后，`smartctl -n standby` 不带 `-d` 参数时会输出 `Probable ATA device behind a SAT layer` 且退出码为 0——那只是"命令跑完了"，并非"盘在转"。现在依次尝试：sysfs（只认明确的 active/idle/standby/sleep 值）→ `smartctl -n standby` 三种变体（不带 `-d` / `-d sat` / `-d ata`，兼容各版本措辞 `STANDBY mode`、`STANDBY (OS) mode`、`SLEEP mode`、`ACTIVE or IDLE mode`，退出码 0 且输出磁盘信息段也视为在转）→ `hdparm -C` 兜底。三种都判不出时才会是 `unknown`，并把原始输出写进采集器日志（`docker logs fnos_collector | grep 未能明确判定`）方便排查。休眠盘绝不会被读温度唤醒；启动时读序列号/型号也改为优先读 sysfs（`vpd_pg80` / NVMe `serial`），不再一启动就用 `smartctl -i` 把休眠盘唤醒。
-- **系统信息采集**：CPU 占用率按飞牛/群晖面板口径 `1-idle/total`（**不含 iowait**）+ 6 次滑动平均；内存占用率默认按「应用占用」口径 `total-free-buffers-cached`（对齐飞牛系统管理页，可用 `MEM_MODE=available` 切回 MemAvailable）；**系统版本只读 fnOS 自身版本文件**（多候选路径探测，读不到用 `FNOS_VERSION` 兜底，绝不回退显示底层 Debian 版本）；存储池大小/占用率扫 `/vol*`；流量读 `/proc/net/dev` 算每秒速率。
+- **系统信息采集**：CPU 占用率按飞牛/群晖面板口径 `1-(idle+iowait)/total`（**不含 iowait**），**v0.2.6 去掉滑动平均、返回每秒瞬时值**（`CPU_MODE=all` 可切含 iowait 口径）；CPU 温度从 thermal_zone / hwmon 读合理最大值；内存占用率默认按「应用占用」口径 `total-free-buffers-cached`（对齐飞牛系统管理页，可用 `MEM_MODE=available` 切回 MemAvailable，属性里附另一口径对比）；**系统版本只读 fnOS 自身版本文件**（多候选路径探测，读不到用 `FNOS_VERSION` 兜底，绝不回退显示底层 Debian 版本）；存储池大小/占用率扫 `/vol*`，默认排除 vol00/vol01/vol02 系统卷；流量读 `/proc/net/dev` 算每秒速率。
 - **后台验证安装**：添加集成时，集成会临时注册该 webhook 并等待采集器数据，收到才创建配置条目，收不到就报错重填——避免出现一个没有数据的空集成。

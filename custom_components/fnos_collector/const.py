@@ -10,7 +10,7 @@ DEFAULT_NODE = "nas"
 DEFAULT_WEBHOOK_ID = "fnos_collector"
 
 # 集成/采集器版本：与 manifest.json、镜像 tag、采集器日志横幅保持一致
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 
 # config_flow 后台验证等待采集器数据的最长秒数
 VERIFY_TIMEOUT = 25
@@ -28,11 +28,12 @@ HEADER_SIGNATURE = "X-FNOS-Signature"
 # 采集器 system 字段中，固定建实体的键（GPU 单独按是否读到动态建；网络单独成类动态建）。
 # update_version 不建独立实体，在「系统版本」实体上以属性/图标呈现升级提示。
 SYSTEM_KEYS = (
-    "version",           # fnOS 系统版本（带升级提示）
+    "version",           # 系统版本（值前带 fnOS 前缀，带升级提示）
     "status",            # 系统运行状态
     "cpu_usage",         # CPU 占用率 %
     "mem_usage",         # 内存占用率 %
     "mem_total_gb",      # 内存大小 GB（v0.2.5 新增）
+    "cpu_temp",          # CPU 温度 °C（v0.2.6 新增，读不到时显示 unknown）
     "uptime_hours",      # 运行时长 小时
 )
 

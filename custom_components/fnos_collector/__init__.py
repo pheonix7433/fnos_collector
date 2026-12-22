@@ -11,6 +11,9 @@ v0.2.4 新增：
 v0.2.5 变化：
   - 实体按类别归入多个设备（fnOS NAS / 网络 / 存储 / 硬盘），去掉数字名前缀；
   - 新增「内存大小」实体；CPU 口径修正为不含 iowait（由采集器端计算）。
+v0.2.6 变化：
+  - 新增「CPU 温度」实体；总上下行流量改为固定创建（不再依赖首帧时序）；
+  - 系统版本实体名改回「系统版本」，fnOS 前缀加到状态值前；内存占用率附另一口径属性。
 """
 
 from __future__ import annotations
@@ -125,12 +128,10 @@ class FNOSRuntime:
             self._gpu_checked = True
             self._remove_entity_if_exists(f"{self.node}_sys_gpu_usage")
 
-        # 网络流量：有 network 数据才建「总流量」+ 每个网口实体
+        # 网络流量：v0.2.6 起「总上下行」由 sensor 平台固定创建（不再依赖首帧时序），
+        #   这里只负责按数据动态补建各物理网口实体。
         network = system.get("network")
         if isinstance(network, dict) and network:
-            if not self._net_total_created:
-                self._net_total_created = True
-                created.extend(entity_factory("net_total", None))
             ifaces = network.get("ifaces") or {}
             if isinstance(ifaces, dict):
                 for name in ifaces:
