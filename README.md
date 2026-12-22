@@ -180,14 +180,14 @@ compose 里挂了三个卷：
 
 ### 自己构建 / 修改脚本
 
-Dockerfile 把脚本以 base64 内嵌、构建时经 stdin 执行（容器里不落盘，规避文件权限问题）。改了 `nas_fan_collector.py` 后需重新生成 Dockerfile 的 base64 段再 build：
+Dockerfile 用 `COPY` 把 `nas_fan_collector.py` 放进镜像，主进程直接 `python /app/nas_fan_collector.py`。改脚本后不用再动 Dockerfile，直接重新 build：
 
 ```bash
 cd collector
-B64=$(base64 -w0 nas_fan_collector.py)
-# 把 Dockerfile 末行 CMD 里的 base64 串替换为 $B64，然后：
 docker compose build --no-cache
 ```
+
+> 旧版曾把脚本 base64 内嵌到 Dockerfile 的 CMD 里。v0.2.5 脚本增大后，那一行超过 buildx 的 65535 字节上限，构建阶段直接失败（`dockerfile line greater than max allowed size of 65535`），因此改为 COPY。顺带免去了每次改脚本都要重生成 base64、还容易和脚本失配的麻烦。
 
 改了 HA 集成的 Python 文件后，在 HA 里重载集成（设置 → 设备与服务 → 该集成 → 重新加载）或重启 HA 生效。
 
@@ -198,11 +198,12 @@ docker compose build --no-cache
 仓库里已带 `.github/workflows/build-image.yml`，会自动构建 amd64 + arm64 多架构镜像并推送到 GHCR。维护者只需：
 
 1. 仓库 Settings → Actions → General → Workflow permissions 选 **Read and write**。
-2. 改脚本后重新生成 Dockerfile 的 base64（见上），然后打 tag 推送：
+2. 打 tag 推送（Dockerfile 不用动）：
    ```bash
    git tag v0.2.5 && git push origin v0.2.5
    ```
    Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.5` 和 `:latest`。
+   若该 tag 已推送过、之后又改了代码（比如这次修 Dockerfile），不必强推 tag——在 Actions 页面点「Run workflow」，分支选 `main`，`version` 填 `0.2.5` 手动跑一次即可覆盖同版本镜像。
 3. 到仓库 Packages 页把该 package 可见性设为 **Public**，别人才能免登录 `docker pull`。
 4. 把 `docker-compose.ghcr.yml` 里的 `image:` 地址改成你的实际 GHCR 地址，随仓库一起发布。
 
