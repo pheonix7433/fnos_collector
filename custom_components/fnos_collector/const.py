@@ -10,7 +10,7 @@ DEFAULT_NODE = "nas"
 DEFAULT_WEBHOOK_ID = "fnos_collector"
 
 # 集成/采集器版本：与 manifest.json、镜像 tag、采集器日志横幅保持一致
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 
 # config_flow 后台验证等待采集器数据的最长秒数
 VERIFY_TIMEOUT = 25
@@ -28,12 +28,22 @@ HEADER_SIGNATURE = "X-FNOS-Signature"
 # 采集器 system 字段中，固定建实体的键（GPU 单独按是否读到动态建；网络单独成类动态建）。
 # update_version 不建独立实体，在「系统版本」实体上以属性/图标呈现升级提示。
 SYSTEM_KEYS = (
-    "version",           # 系统版本（带升级提示）
+    "version",           # fnOS 系统版本（带升级提示）
     "status",            # 系统运行状态
     "cpu_usage",         # CPU 占用率 %
     "mem_usage",         # 内存占用率 %
+    "mem_total_gb",      # 内存大小 GB（v0.2.5 新增）
     "uptime_hours",      # 运行时长 小时
 )
+
+# v0.2.5：实体按类别归入多个「设备」，HA 设备页按设备分组展示（不再用数字名前缀排序）。
+# 每个分组是一个独立 Device，子设备通过 via_device 挂到主设备下。
+DEVICE_GROUPS = {
+    "system":  ("系统", "mdi:server"),
+    "network": ("网络", "mdi:network"),
+    "storage": ("存储", "mdi:database"),
+    "disk":    ("硬盘", "mdi:harddisk"),
+}
 
 # GPU 占用率：仅当采集器读得到值时动态建实体（读不到就不显示）
 GPU_KEY = "gpu_usage"

@@ -57,8 +57,10 @@ fnOS Collector 换了一条路：
 镜像托管在 **GHCR**（GitHub 的免费镜像仓库，跟着仓库走），地址形如：
 
 ```
-ghcr.io/pheonix7433/fnos_collector:0.2.4
+ghcr.io/pheonix7433/fnos_collector:0.2.5
 ```
+
+> **v0.2.5 本次修正**：CPU 占用率改为真正「不含 iowait」口径并每秒采样（贴近飞牛资源监控页）；网络流量首帧即显示 0（不再是 unknown）；存储池按设备号去重（vol00/vol01/vol02 同一池只显示一个）；新增「内存大小」实体；实体改为按 **fnOS NAS / 网络 / 存储 / 硬盘 四个设备** 分组（去掉原来的「1 系统 / 2 网络…」数字前缀）。升级后所有实体 ID 不变，不打断自动化。
 
 
 ### HA 与飞牛分处两台设备（同一局域网）
@@ -85,7 +87,7 @@ ghcr.io/pheonix7433/fnos_collector:0.2.4
 - **方式 A（推荐，最省事）**：不用事先准备——`WEBHOOK_ID` 留空即可，容器启动后会自动生成随机 ID 并醒目打印在日志第一行，直接复制它。
 - **方式 B**：双击打开仓库根目录的 `webhook-id-generator.html` → 点「随机生成」→ 点「复制 ID」，把它填进 compose 的 `WEBHOOK_ID`。这是纯前端本地小工具，不联网、不占端口（飞牛 Docker 的环境变量框是纯文本，没法内嵌按钮，所以用这个工具代替）。
 
-把仓库里的 `docker-compose.ghcr.yml` 放到 NAS 任意目录，例如 `/docker/fnos_collector`，里面的 `image:` 地址已填好（`ghcr.io/pheonix7433/fnos_collector:0.2.4`），然后：
+把仓库里的 `docker-compose.ghcr.yml` 放到 NAS 任意目录，例如 `/docker/fnos_collector`，里面的 `image:` 地址已填好（`ghcr.io/pheonix7433/fnos_collector:0.2.5`），然后：
 
 ```bash
 cd /docker/fnos_collector
@@ -99,7 +101,7 @@ docker logs -f fnos_collector
 
 日志开头会看到本机的 Webhook ID（方式 A 自动生成时）、自动发现的硬盘数量，以及系统信息读取方式。**记下这个 Webhook ID，下一步配置集成要用。**
 
-> v0.2.4 起请求带 HMAC 签名防伪造/防重放，签名密钥默认就是 Webhook ID（不用配）。想更强可以两边同时指定一个独立密钥：compose 里填 `WEBHOOK_SECRET`，HA 集成添加时「签名密钥」一栏填同一个值。**采集器镜像与 HA 集成必须都为 v0.2.4**，只升一边会被 401 拒收。
+> v0.2.4 起请求带 HMAC 签名防伪造/防重放，签名密钥默认就是 Webhook ID（不用配）。想更强可以两边同时指定一个独立密钥：compose 里填 `WEBHOOK_SECRET`，HA 集成添加时「签名密钥」一栏填同一个值。**采集器镜像与 HA 集成必须都为 v0.2.5**，只升一边会被 401 拒收。
 
 #### 第 2 步：在 HA 安装集成（填入 Docker 上拿到的 ID）
 
@@ -113,7 +115,7 @@ docker logs -f fnos_collector
 
 #### 第 3 步：确认实体
 
-HA → 设置 → 设备与服务 → 找到 `fnos_collector` 集成 → 点开。实体按 `1 系统 · …` → `2 网络 · …` → `3 空间 · …` → `4 硬盘 · …` 命名前缀分组排序。也可以在 开发者工具 → 状态 里搜 `nas_disk` / `nas_sys` / `nas_vol` / `nas_net`。
+HA → 设置 → 设备与服务 → 找到 `fnos_collector` 集成 → 点开。实体归到 4 个设备：`fnOS NAS`（系统）、`fnOS 网络`、`fnOS 存储`、`fnOS 硬盘`，点开各设备查看对应实体。也可以在 开发者工具 → 状态 里搜 `nas_disk` / `nas_sys` / `nas_vol` / `nas_net`。
 
 > 采集器超过 90 秒没有任何数据推送时，所有实体会自动变成 `unavailable`（不再显示过期数据）；恢复推送后自动恢复。
 
@@ -136,7 +138,7 @@ compose 里挂了三个卷：
 **① 认证：知道 Webhook 地址就能伪造数据？**
 - 隐患：HA 的 webhook 路由本身不鉴权，知道 `http://HA:8123/api/webhook/<ID>` 就能往里推数据（比如伪造硬盘高温去触发你的风扇自动化）。
 - 已做（v0.2.4）：每个请求必须带签名头 `X-FNOS-Signature = HMAC-SHA256(密钥, 时间戳 + nonce + 请求体)`，密钥默认就是 Webhook ID（两边天然一致、零配置），也可以用 `WEBHOOK_SECRET` / 集成里的「签名密钥」单独指定。**没带签名或签名不对的请求直接 401 拒收**，没有“放行旧版”的后门。ID 本身是 `fnos_` + 12 位随机 hex（48 bit），猜不出来。
-- 注意：**采集器镜像和 HA 集成必须同时是 v0.2.4**——旧版采集器不带签名会被拒（采集器日志提示 401，集成日志写明原因）；只升集成不升镜像，添加集成时会提示“签名校验未通过”。
+- 注意：**采集器镜像和 HA 集成必须同时是 v0.2.5**——旧版采集器不带签名会被拒（采集器日志提示 401，集成日志写明原因）；只升集成不升镜像，添加集成时会提示“签名校验未通过”。
 
 **② 重放攻击：把抓到的请求原样再发一遍**
 - 已做（v0.2.4）：每个请求带 `X-FNOS-Timestamp`（Unix 秒）和一次性随机 `X-FNOS-Nonce`。集成端要求：时间戳必须在 **±120 秒**内；签名必须匹配；同一个 nonce 在 **300 秒**内只能出现一次（内存去重，最多记 4096 条，防刷爆）。过期包、改过的包、同一份数据重放都会被拒。
@@ -173,7 +175,7 @@ compose 里挂了三个卷：
 - **CPU / 内存和飞牛面板有细微出入**：飞牛面板的 CPU 不含 iowait 且取一段时间平均、内存不含页缓存；本采集器已按同口径计算并做滑动平均，仍可能有 1～2% 的采样时刻差异，属正常。
 - **改了 Webhook ID**：HA 集成不支持直接改 ID，删掉重新添加；采集器同步改 `WEBHOOK_ID` 并重启。用自动生成的 ID 则不用管（存 `/data/webhook_id`，重启不变）。
 - **实体全部变成 `unavailable`**：采集器超过 90 秒没推送。依次查：①`docker ps` 看 `fnos_collector` 容器是否在跑；②`docker logs --tail 50 fnos_collector` 看是否有 401/连接失败；③HA 日志搜「fnOS 采集器」。恢复推送后会自动变回正常。
-- **采集器日志报 401 / 添加集成提示“签名校验未通过”**：签名没对上。确认三点：①采集器镜像和 HA 集成都已升级到 v0.2.4（旧镜像不带签名头必被拒）；②两边 Webhook ID 完全一致；③如果配了 `WEBHOOK_SECRET`，集成里的「签名密钥」要填同一个值（没配则都留空，自动用 Webhook ID 当密钥）。另外检查飞牛和 HA 的时间是否相差超过 2 分钟（开启 NTP）。
+- **采集器日志报 401 / 添加集成提示“签名校验未通过”**：签名没对上。确认三点：①采集器镜像和 HA 集成都已升级到 v0.2.5（旧镜像不带签名头必被拒）；②两边 Webhook ID 完全一致；③如果配了 `WEBHOOK_SECRET`，集成里的「签名密钥」要填同一个值（没配则都留空，自动用 Webhook ID 当密钥）。另外检查飞牛和 HA 的时间是否相差超过 2 分钟（开启 NTP）。
 - **休眠盘状态一直显示 `unknown`**：看采集器日志 `docker logs fnos_collector | grep 未能明确判定` 会打印该盘 smartctl 的原始输出；再对照 `docker exec fnos_collector smartctl -n standby /dev/sdX` 的输出排查（盘符可在采集器启动日志的发现列表里看到）。
 
 ### 自己构建 / 修改脚本
@@ -198,9 +200,9 @@ docker compose build --no-cache
 1. 仓库 Settings → Actions → General → Workflow permissions 选 **Read and write**。
 2. 改脚本后重新生成 Dockerfile 的 base64（见上），然后打 tag 推送：
    ```bash
-   git tag v0.2.4 && git push origin v0.2.4
+   git tag v0.2.5 && git push origin v0.2.5
    ```
-   Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.4` 和 `:latest`。
+   Actions 自动跑完即产出 `ghcr.io/pheonix7433/fnos_collector:0.2.5` 和 `:latest`。
 3. 到仓库 Packages 页把该 package 可见性设为 **Public**，别人才能免登录 `docker pull`。
 4. 把 `docker-compose.ghcr.yml` 里的 `image:` 地址改成你的实际 GHCR 地址，随仓库一起发布。
 
@@ -215,15 +217,15 @@ docker compose build --no-cache
 - **硬盘状态与温度**：自动发现 NAS 上所有物理盘，逐块上报状态（`active`/`idle`/`standby`/`sleep`）和温度。实体 ID 绑定硬盘序列号，盘符漂移不错位。休眠盘只报状态、不读温度（避免唤醒）。
   - `sensor.nas_disk_<序列号>_state`
   - `sensor.nas_disk_<序列号>_temp`
-- **`1 系统` · 系统运行信息**：fnOS 系统版本（带升级提示）、运行状态、CPU / 内存 / GPU 占用率、运行时长。
-  - `sensor.nas_sys_version`、`sensor.nas_sys_status`、`sensor.nas_sys_cpu_usage`、`sensor.nas_sys_mem_usage`、`sensor.nas_sys_uptime_hours`
+- **`fnOS NAS` 设备 · 系统运行信息**：fnOS 系统版本（带升级提示）、运行状态、CPU / 内存 / GPU 占用率、运行时长。
+  - `sensor.nas_sys_version`、`sensor.nas_sys_status`、`sensor.nas_sys_cpu_usage`、`sensor.nas_sys_mem_usage`、`sensor.nas_sys_uptime_hours`、`sensor.nas_sys_mem_total_gb`（内存大小 GB）
   - `sensor.nas_sys_gpu_usage`（**仅当采集器读得到 GPU 占用时才创建**，读不到就不显示）
-- **`2 网络` · 网络流量**：系统总上下行 + 各物理网口上下行（单位 kB/s，属性里带 bytes/s 和 Mbps；自动过滤 lo / docker / veth / br- 等虚拟网口）。
+- **`fnOS 网络` 设备 · 网络流量**：系统总上下行 + 各物理网口上下行（单位 kB/s，属性里带 bytes/s 和 Mbps；自动过滤 lo / docker / veth / br- 等虚拟网口）。
   - `sensor.nas_net_total_rx` / `sensor.nas_net_total_tx`、`sensor.nas_net_<网口>_rx` / `..._tx`
-- **`3 空间` · 存储池信息**：每个池的大小与占用率（池名取挂载点）。
+- **`fnOS 存储` 设备 · 存储池信息**：每个池的大小与占用率（池名取挂载点）。
   - `sensor.nas_vol_<池名>_total_gb`
   - `sensor.nas_vol_<池名>_used_pct`
-- **`4 硬盘` · 硬盘状态与温度 + 汇总**：每块物理盘的状态与温度；参与汇总的硬盘里正在转的盘数量。
+- **`fnOS 硬盘` 设备 · 硬盘状态与温度 + 汇总**：每块物理盘的状态与温度；参与汇总的硬盘里正在转的盘数量。
   - `sensor.nas_disk_<序列号>_state`、`sensor.nas_disk_<序列号>_temp`
   - `sensor.nas_disks_active_count`
 

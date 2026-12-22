@@ -3,7 +3,16 @@
 """
 飞牛 NAS 状态采集器  ->  Home Assistant webhook（无需 MQTT，无需令牌）
 
-核心特性（v0.2.4）：
+核心特性（v0.2.5）：
+  v0.2.5 CPU/网络/空间修正：
+         · CPU 占用率改为真正「不含 iowait」口径 1-(idle+iowait)/total
+           （飞牛官方明确 CPU 使用率不含 io 等待），并改为每秒采样 + 3 秒滑动平均，
+           贴近资源监控页的实时值；
+         · 网络流量首帧返回 0 而非 unknown，并随状态轮询每秒刷新速率；
+         · 存储池按文件系统设备号(st_dev)去重，vol00/vol01/vol02 指向同一池时
+           只保留一个实体；
+         · 新增「内存大小」实体（从 MemTotal 读取）；
+         · 实体改由多个设备分组（系统/网络/存储/硬盘），去掉数字前缀。
   v0.2.4 安全/可靠性加固：
          · 每个 webhook 请求带 HMAC-SHA256 签名 + 时间戳 + 一次性 nonce，
            HA 集成端校验时间窗与 nonce 去重（防伪造、防重放）；
@@ -16,7 +25,7 @@
   v0.2.4 系统信息口径：
          · 系统版本只读 fnOS 自身版本文件（多候选路径 + FNOS_VERSION 兜底），
            不再 fallback 到 os-release 的 Debian 底层版本；
-         · CPU 占用率改为 1-idle/total（不含 iowait，与飞牛/群晖面板一致）+ 滑动平均；
+         · CPU 占用率口径（v0.2.5 修正为 1-(idle+iowait)/total，见上）；
          · 内存占用率改为「应用占用」口径（total-free-buffers-cached，贴近飞牛面板）；
          · 去掉负载 load_avg；GPU 读不到就不上报（HA 端不建实体）；
          · 新增系统总上下行 + 各物理网口上下行流量。
@@ -610,12 +619,14 @@ def read_update_version(cfg):
 class CPUSampler:
     """两次采样 /proc/stat 计算 CPU 占用率。
 
-    口径对齐飞牛/群晖面板：占用 = 1 - idle/total，**不含 iowait**。
-    因为飞牛面板把 iowait 单列、不算进 CPU 占用（群晖同定义），
-    且 web 页面展示的是一段时间平均值，这里加滑动平均平滑瞬时毛刺。
+    口径对齐飞牛面板：飞牛官方明确「CPU 使用率不包含 io 等待」（与群晖一致）。
+    即占用 = 1 - (idle + iowait)/total，iowait 不算进 busy。
+    /proc/stat 的 cpu 行字段依次为 user nice system idle iowait irq softirq ...
+    v0.2.4 误用 1-idle/total（把 iowait 算进 busy），v0.2.5 修正。
+    采样频率跟随状态轮询（每秒），滑动窗口 3 秒，贴近资源监控页实时值。
     """
 
-    def __init__(self, window=6):
+    def __init__(self, window=3):
         self.prev = None
         self.window = max(1, window)
         self.history = []
@@ -626,9 +637,10 @@ class CPUSampler:
         for line in txt.splitlines():
             if line.startswith("cpu "):
                 vals = [float(x) for x in line.split()[1:]]
-                total = sum(vals)
-                idle = vals[3] if len(vals) > 3 else 0.0   # 仅 idle，不含 iowait(vals[4])
-                return total, idle
+                total = sum(vals)                       # 含 iowait 的全部 jiffies
+                idle = vals[3] if len(vals) > 3 else 0.0
+                iowait = vals[4] if len(vals) > 4 else 0.0
+                return total, idle + iowait             # 空闲侧 = idle + iowait
         return None
 
     def usage(self):
@@ -675,6 +687,16 @@ def read_mem_usage(mem_mode="app"):
         used = total - info.get("MemFree", 0) - info.get("Buffers", 0) - info.get("Cached", 0)
         used = max(0, used)
     return round(used / total * 100, 1)
+
+
+def read_mem_total_gb():
+    """物理内存总大小(GB)：从 MemTotal 读取，用于「内存大小」实体。"""
+    txt = _read_text(os.path.join(HOST_ROOT, "proc/meminfo"))
+    m = re.search(r"^MemTotal:\s+(\d+)\s+kB", txt, re.MULTILINE)
+    if not m:
+        return None
+    gb = int(m.group(1)) / (1024 * 1024)   # kB -> GiB
+    return round(gb, 1) if gb > 0 else None
 
 
 def read_gpu_usage():
@@ -746,20 +768,21 @@ class NetworkSampler:
         have_rate = self.prev is not None and self.prev_ts is not None
         dt = (now - self.prev_ts) if have_rate else 0.0
 
+        # v0.2.5：首帧无 prev 时速率给 0 而非 None，避免 HA 端显示 unknown/不建值。
         for name, (rx, tx) in cur.items():
             total_rx += rx
             total_tx += tx
-            rx_rate = tx_rate = None
+            rx_rate = tx_rate = 0.0
             if have_rate and dt > 0 and name in self.prev:
                 prx, ptx = self.prev[name]
                 rx_rate = max(0.0, (rx - prx) / dt)
                 tx_rate = max(0.0, (tx - ptx) / dt)
             ifaces[name] = {
                 "rx_bytes": rx, "tx_bytes": tx,
-                "rx_bps": round(rx_rate, 1) if rx_rate is not None else None,
-                "tx_bps": round(tx_rate, 1) if tx_rate is not None else None,
+                "rx_bps": round(rx_rate, 1),
+                "tx_bps": round(tx_rate, 1),
             }
-        total = {"rx_bps": None, "tx_bps": None}
+        total = {"rx_bps": 0.0, "tx_bps": 0.0}
         if have_rate and dt > 0 and self.prev:
             prx = sum(v[0] for v in self.prev.values())
             ptx = sum(v[1] for v in self.prev.values())
@@ -772,18 +795,29 @@ class NetworkSampler:
 
 
 def read_volumes():
-    """存储池大小与占用率：遍历 /vol* 及从 mounts 解析 btrfs/zfs 池。"""
+    """存储池大小与占用率：按文件系统设备号(st_dev)去重。
+
+    飞牛 btrfs 存储池会把同一个池挂到 /vol00 /vol01 /vol02 等多个路径
+    （或 /vol1 + /vol1/共享文件夹），statvfs 返回完全相同的数据。v0.2.5
+    用 st_dev 去重：指向同一文件系统只保留第一个（排序后 vol00/vol1），
+    避免「空间」区域出现多个重复的相同实体。
+    """
     results = {}
-    # 1) 常见飞牛存储池挂载点 /vol1 /vol2 ...
+    seen_dev = set()
+    # 1) 常见飞牛存储池挂载点 /vol00 /vol1 /vol2 ...
     for path in sorted(glob.glob(os.path.join(HOST_ROOT, "vol[0-9]*"))):
         if not os.path.isdir(path):
             continue
         try:
             st = os.statvfs(path)
+            dev = os.stat(path).st_dev
             total = st.f_blocks * st.f_frsize
             free = st.f_bavail * st.f_frsize
             if total <= 0:
                 continue
+            if dev in seen_dev:      # 同一文件系统（如 vol00=vol01），跳过重复挂载点
+                continue
+            seen_dev.add(dev)
             name = os.path.basename(path)
             results[name] = {
                 "name": name,
@@ -803,19 +837,22 @@ def read_volumes():
                 continue
             path = parts[1]
             try:
-                st = os.statvfs(os.path.join(HOST_ROOT, path.lstrip("/")))
+                host_path = os.path.join(HOST_ROOT, path.lstrip("/"))
+                st = os.statvfs(host_path)
+                dev = os.stat(host_path).st_dev
             except OSError:
                 continue
             total = st.f_blocks * st.f_frsize
             free = st.f_bavail * st.f_frsize
-            if total <= 0:
+            if total <= 0 or dev in seen_dev:
                 continue
+            seen_dev.add(dev)
             name = slugify(os.path.basename(path)) or "storage"
-            results.setdefault(name, {
+            results[name] = {
                 "name": name,
                 "total_gb": round(total / (1024 ** 3), 1),
                 "used_pct": round((total - free) / total * 100, 1),
-            })
+            }
     return list(results.values())
 
 
@@ -835,21 +872,35 @@ class SystemSampler:
         self.cfg = cfg
         self.cpu = CPUSampler()
         self.net = NetworkSampler()
+        self._cpu_latest = None       # 高频采样缓存的 CPU 值
+        self._net_latest = None       # 高频采样缓存的网络值
+        self._mem_total = read_mem_total_gb()  # 物理内存大小，启动时读一次即可
+
+    def fast_sample(self):
+        """随状态轮询（每秒）调用：刷新 CPU 与网络速率，贴近面板实时值。"""
+        self._cpu_latest = self.cpu.usage()
+        net = self.net.sample()
+        if self._net_latest is None:
+            self._net_latest = net
+        else:
+            # 用最新速率覆盖，但保留首帧结构；速率为 0 也照常显示
+            self._net_latest = net
 
     def sample(self):
-        cpu = self.cpu.usage()
+        cpu = self._cpu_latest if self._cpu_latest is not None else self.cpu.usage()
         mem = read_mem_usage(self.cfg.mem_mode)
         gpu = read_gpu_usage()
         uptime = read_uptime_hours()
         version = read_fnos_version(self.cfg)
         update = read_update_version(self.cfg)
-        network = self.net.sample()
+        network = self._net_latest if self._net_latest is not None else self.net.sample()
         system = {
             "version": version,
             "update_version": update,
             "status": classify_status(cpu, mem),
             "cpu_usage": cpu,
             "mem_usage": mem,
+            "mem_total_gb": self._mem_total,
             "gpu_usage": gpu,
             "uptime_hours": uptime,
             "network": network,
@@ -1095,7 +1146,7 @@ def main(argv=None):
         level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    LOG.info("===== fnos_collector v0.2.4 安全加固版 启动（看到这行才是新镜像）=====")
+    LOG.info("===== fnos_collector v0.2.5 口径修正版 启动（看到这行才是新镜像）=====")
     cfg = Config()
 
     # 醒目打印 Webhook ID —— 用户复制到 HA 集成的就是它
@@ -1137,9 +1188,10 @@ def main(argv=None):
     system, volumes = sampler.sample()
     client.set_system(system, volumes)
     client.flush()
-    LOG.info("已推送 %d 个硬盘传感器 + 系统信息(版本 %s / CPU %s%% / 内存 %s%% / %d 个存储池)",
+    LOG.info("已推送 %d 个硬盘传感器 + 系统信息(版本 %s / CPU %s%% / 内存 %s%%(共 %s GB) / %d 个存储池 / %d 个网口)",
              len(infos) * 2 + 2, system.get("version"),
-             system.get("cpu_usage"), system.get("mem_usage"), len(volumes))
+             system.get("cpu_usage"), system.get("mem_usage"), system.get("mem_total_gb"),
+             len(volumes), len((system.get("network") or {}).get("ifaces") or {}))
     LOG.info("注意：只有 HA 安装了 fnos_collector 集成且 ID 一致时，实体才会出现。")
 
     stop = {"flag": False}
@@ -1160,6 +1212,10 @@ def main(argv=None):
             dirty = False
             if now >= next_state:
                 collector.poll_states()
+                sampler.fast_sample()   # v0.2.5：CPU/网络每秒采样，贴近飞牛面板实时值
+                # 高频采到 CPU/网络后立刻并入 system 快照推送，避免等 10 秒系统周期
+                fast_system, fast_volumes = sampler.sample()
+                client.set_system(fast_system, fast_volumes)
                 next_state = now + cfg.interval_state
                 dirty = True
             if now >= next_temp:

@@ -8,6 +8,9 @@ v0.2.4 新增：
   - webhook 请求签名校验（HMAC-SHA256 + 时间戳窗口 + nonce 去重，防重放/防伪造）；
   - 离线检测：超过 OFFLINE_SECONDS 秒没收到数据，所有实体置为 unavailable，
     恢复推送后自动回到正常状态（由定时巡检触发刷新）。
+v0.2.5 变化：
+  - 实体按类别归入多个设备（fnOS NAS / 网络 / 存储 / 硬盘），去掉数字名前缀；
+  - 新增「内存大小」实体；CPU 口径修正为不含 iowait（由采集器端计算）。
 """
 
 from __future__ import annotations
@@ -40,7 +43,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # 签名校验失败原因 -> 日志里的中文说明
 _AUTH_REASON_TEXT = {
-    "unsigned": "旧版采集器未带签名头，请把采集器镜像升级到 v0.2.4",
+    "unsigned": "旧版采集器未带签名头，请把采集器镜像升级到 v0.2.4 及以上",
     "bad_timestamp": "时间戳格式不对",
     "expired": "时间戳超出允许窗口（两台设备时间不同步？）",
     "bad_signature": "签名不匹配（两边 Webhook ID / 签名密钥不一致）",

@@ -1,19 +1,15 @@
 """fnOS Collector sensor 平台。
 
-实体按类别排序（HA 设备页按实体显示名本地化排序，故用类别数字前缀）：
-  1) 系统信息：系统版本(带升级提示) / 运行状态 / CPU / 内存 / GPU(读到才建) / 运行时长
-  2) 网络信息：总下行 / 总上行 / 各物理网口上下行（单位 kB/s，属性带 bytes/s 与 Mbps）
-  3) 空间信息：每个存储池 空间大小(GB) + 占用率(%)
-  4) 硬盘信息：每块物理硬盘 状态 + 温度；汇总（活跃硬盘数量）
+v0.2.5：实体按类别归入多个「设备」，HA 设备页按设备分组展示，
+不再用「1 系统 / 2 网络 / 3 空间 / 4 硬盘」数字名前缀排序：
+  主设备 fnOS NAS：系统版本(fnOS 前缀) / 运行状态 / CPU / 内存 / 内存大小 /
+                   GPU(读到才建) / 运行时长
+  子设备 fnOS 网络：总下行 / 总上行 / 各物理网口上下行（kB/s，属性带 bytes/s 与 Mbps）
+  子设备 fnOS 存储：每个存储池 空间大小(GB) + 占用率(%)（按 st_dev 去重）
+  子设备 fnOS 硬盘：每块物理硬盘 状态 + 温度；汇总（活跃硬盘数量）
 
-v0.2.4 变化：
-  - 实体按类别有序命名（1 系统 → 2 网络 → 3 空间 → 4 硬盘）；
-  - 删除「采集器版本」实体（版本号仍在设备信息 sw_version 里）、
-    「活跃硬盘最高温」、「系统负载」；
-  - GPU 占用率读不到就不建实体（不显示 unavailable）；
-  - 新增系统总上下行 + 各网口上下行流量实体（归入「2 网络」分类）；
-  - 升级时自动清理旧实体注册表里的废弃实体；
-  - 离线检测：采集器超过 OFFLINE_SECONDS 秒无数据，所有实体返回 unavailable。
+所有实体的 unique_id 保持不变，升级后 entity_id 不变，不打断现有自动化。
+离线检测：采集器超过 OFFLINE_SECONDS 秒无数据，所有实体返回 unavailable。
 """
 
 from __future__ import annotations
@@ -38,7 +34,7 @@ async def async_setup_entry(
     runtime.set_entity_adder(async_add_entities)
     factory = new_entities_factory(runtime)
 
-    # 清理已废弃实体（采集器版本 / 活跃硬盘最高温 / 系统负载），GPU 读不到时也清掉旧实体
+    # 清理已废弃实体（采集器版本 / 活跃硬盘最高温 / 系统负载）
     _cleanup_legacy_entities(hass, runtime)
 
     entities: list[SensorEntity] = []
@@ -54,11 +50,7 @@ async def async_setup_entry(
 
 
 def _cleanup_legacy_entities(hass: HomeAssistant, runtime: FNOSRuntime) -> None:
-    """从实体注册表移除已废弃实体（采集器版本 / 活跃硬盘最高温 / 系统负载）。
-
-    GPU 旧实体不在这里删：等首帧数据到达后由 runtime.discover_entity_extras
-    按「是否有 gpu_usage」决定，避免 HA 重启时尚未收到数据就误删 GPU 实体。
-    """
+    """从实体注册表移除已废弃实体（采集器版本 / 活跃硬盘最高温 / 系统负载）。"""
     ent_reg = er.async_get(hass)
     stale = {f"{runtime.node}_{suffix}" for suffix in LEGACY_UNIQUE_IDS}
     for uid in stale:
@@ -88,13 +80,36 @@ def new_entities_factory(runtime: FNOSRuntime) -> Callable[[str, str | None], li
     return factory
 
 
-def _device_info(runtime: FNOSRuntime) -> DeviceInfo:
+# ------------------------------------------------------------------ 设备分组
+
+def _main_device(runtime: FNOSRuntime) -> DeviceInfo:
+    """主设备：fnOS NAS（系统实体归这里）。"""
     return DeviceInfo(
         identifiers={(DOMAIN, runtime.entry_id)},
-        name=f"fnos_collector {VERSION}",
+        name="fnOS NAS",
         manufacturer="fnOS Collector",
         model="NAS Monitor",
         sw_version=VERSION,  # 版本号显示在集成「设备信息」里
+    )
+
+
+def _device_info(runtime: FNOSRuntime, group: str) -> DeviceInfo:
+    """子设备：按类别分组，通过 via_device 挂到主设备下。"""
+    if group == "system":
+        return _main_device(runtime)
+    labels = {
+        "network": ("fnOS 网络", "mdi:network"),
+        "storage": ("fnOS 存储", "mdi:database"),
+        "disk": ("fnOS 硬盘", "mdi:harddisk"),
+    }
+    name, icon = labels.get(group, (f"fnOS {group}", "mdi:server"))
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"{runtime.entry_id}_{group}")},
+        name=name,
+        manufacturer="fnOS Collector",
+        model="NAS Monitor",
+        sw_version=VERSION,
+        via_device=(DOMAIN, runtime.entry_id),
     )
 
 
@@ -131,7 +146,7 @@ class _RefreshEntity(SensorEntity):
         return self._runtime.is_online
 
 
-# ------------------------------------------------------------------ 硬盘（4 硬盘）
+# ------------------------------------------------------------------ 硬盘（fnOS 硬盘 设备）
 
 class FNOSSensor(_RefreshEntity):
     """单块硬盘的状态 / 温度实体。"""
@@ -142,8 +157,8 @@ class FNOSSensor(_RefreshEntity):
         self._kind = kind  # state | temp
         suffix = "状态" if kind == "state" else "温度"
         self._attr_unique_id = f"{runtime.node}_{slug}_{kind}"
-        self._attr_name = f"4 硬盘 · {slug} {suffix}"
-        self._attr_device_info = _device_info(runtime)
+        self._attr_name = f"{slug} {suffix}"
+        self._attr_device_info = _device_info(runtime, "disk")
         self._attr_icon = "mdi:harddisk" if kind == "state" else "mdi:thermometer"
         if kind == "temp":
             self._attr_device_class = SensorDeviceClass.TEMPERATURE
@@ -169,16 +184,17 @@ class FNOSSensor(_RefreshEntity):
         }
 
 
-# ------------------------------------------------------------------ 系统信息（1 系统）
+# ------------------------------------------------------------------ 系统信息（fnOS NAS 主设备）
 
 # key -> (中文名, 图标, 单位, 是否数值)
 _SYSTEM_META = {
-    "version":       ("1 系统 · 系统版本",     "mdi:information-outline", None, False),
-    "status":        ("1 系统 · 运行状态",     "mdi:server",              None, False),
-    "cpu_usage":     ("1 系统 · CPU 占用率",   "mdi:cpu-64-bit",          "%",   True),
-    "mem_usage":     ("1 系统 · 内存占用率",   "mdi:memory",              "%",   True),
-    "gpu_usage":     ("1 系统 · GPU 占用率",   "mdi:expansion-card",      "%",   True),
-    "uptime_hours":  ("1 系统 · 运行时长",     "mdi:clock-outline",       "h",   True),
+    "version":       ("fnOS 系统版本",    "mdi:information-outline", None, False),
+    "status":        ("运行状态",         "mdi:server",              None, False),
+    "cpu_usage":     ("CPU 占用率",       "mdi:cpu-64-bit",          "%",   True),
+    "mem_usage":     ("内存占用率",       "mdi:memory",              "%",   True),
+    "mem_total_gb":  ("内存大小",         "mdi:memory",              "GB",  True),
+    "gpu_usage":     ("GPU 占用率",       "mdi:expansion-card",      "%",   True),
+    "uptime_hours":  ("运行时长",         "mdi:clock-outline",       "h",   True),
 }
 
 
@@ -199,19 +215,18 @@ class FNOSSystemSensor(_RefreshEntity):
         self._attr_unique_id = f"{runtime.node}_sys_{key}"
         self._attr_name = name
         self._attr_icon = icon
-        self._attr_device_info = _device_info(runtime)
+        self._attr_device_info = _device_info(runtime, "system")
         if unit:
             self._attr_native_unit_of_measurement = unit
         if key in ("cpu_usage", "mem_usage", "gpu_usage", "uptime_hours"):
             self._attr_state_class = SensorStateClass.MEASUREMENT
+        if key == "mem_total_gb":
+            self._attr_device_class = SensorDeviceClass.DATA_SIZE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
 
     # ---- 升级提示：仅「系统版本」实体有；无升级/已升级则完全不显示 ----
     def _upgrade_info(self) -> tuple[bool, str, str]:
-        """返回 (是否有可用升级, 最新版本, 当前版本)。
-
-        判定：待升级版本有效、且不等于当前版本才算有升级；
-        待升级读不到(unknown/空)、或已升级到最新(两者相等)则无提示。
-        """
+        """返回 (是否有可用升级, 最新版本, 当前版本)。"""
         if self._key != "version":
             return False, "", ""
         current = str(self._runtime.system.get("version") or "").strip()
@@ -258,7 +273,7 @@ class FNOSSystemSensor(_RefreshEntity):
         return str(value)
 
 
-# ------------------------------------------------------------------ 汇总（4 硬盘）
+# ------------------------------------------------------------------ 汇总（fnOS 硬盘 设备）
 
 class FNOSSummarySensor(_RefreshEntity):
     """汇总实体：活跃硬盘数量。"""
@@ -267,9 +282,9 @@ class FNOSSummarySensor(_RefreshEntity):
         self._runtime = runtime
         self._key = key
         self._attr_unique_id = f"{runtime.node}_disks_{key}"
-        self._attr_name = "4 硬盘 · 活跃硬盘数量"
+        self._attr_name = "活跃硬盘数量"
         self._attr_icon = "mdi:harddisk"
-        self._attr_device_info = _device_info(runtime)
+        self._attr_device_info = _device_info(runtime, "disk")
 
     @property
     def native_value(self):
@@ -282,7 +297,7 @@ class FNOSSummarySensor(_RefreshEntity):
             return None
 
 
-# ------------------------------------------------------------------ 存储卷（3 空间）
+# ------------------------------------------------------------------ 存储卷（fnOS 存储 设备）
 
 class FNOSVolumeSensor(_RefreshEntity):
     """存储池实体：空间大小(GB) / 占用率(%)。"""
@@ -293,8 +308,8 @@ class FNOSVolumeSensor(_RefreshEntity):
         self._kind = kind  # total_gb | used_pct
         self._attr_unique_id = f"{runtime.node}_vol_{name}_{kind}"
         suffix = "空间大小" if kind == "total_gb" else "占用率"
-        self._attr_name = f"3 空间 · {name} {suffix}"
-        self._attr_device_info = _device_info(runtime)
+        self._attr_name = f"{name} {suffix}"
+        self._attr_device_info = _device_info(runtime, "storage")
         if kind == "total_gb":
             self._attr_icon = "mdi:harddisk"
             self._attr_native_unit_of_measurement = "GB"
@@ -314,7 +329,7 @@ class FNOSVolumeSensor(_RefreshEntity):
         return dict(self._runtime.volumes.get(self._name, {}))
 
 
-# ------------------------------------------------------------------ 网络流量（2 网络）
+# ------------------------------------------------------------------ 网络流量（fnOS 网络 设备）
 
 class FNOSNetworkSensor(_RefreshEntity):
     """系统总上下行 + 各网口上下行流量（kB/s）。"""
@@ -324,7 +339,7 @@ class FNOSNetworkSensor(_RefreshEntity):
         self._scope = scope          # total | iface
         self._iface = iface
         self._dir = direction        # rx(下行) | tx(上行)
-        self._attr_device_info = _device_info(runtime)
+        self._attr_device_info = _device_info(runtime, "network")
         self._attr_native_unit_of_measurement = "kB/s"
         self._attr_device_class = SensorDeviceClass.DATA_RATE
         self._attr_state_class = SensorStateClass.MEASUREMENT
@@ -334,10 +349,10 @@ class FNOSNetworkSensor(_RefreshEntity):
         dir_name = "下行" if direction == "rx" else "上行"
         if scope == "total":
             self._attr_unique_id = f"{runtime.node}_net_total_{direction}"
-            self._attr_name = f"2 网络 · 总{dir_name}流量"
+            self._attr_name = f"总{dir_name}流量"
         else:
             self._attr_unique_id = f"{runtime.node}_net_{iface}_{direction}"
-            self._attr_name = f"2 网络 · {iface} {dir_name}流量"
+            self._attr_name = f"{iface} {dir_name}流量"
 
     def _bps(self):
         net = self._runtime.system.get("network") or {}

@@ -7,12 +7,12 @@
 #   4. docker compose up -d --build
 #   5. HA 里添加集成「fnOS 监控」，填同一个 Webhook ID，集成会自动检测数据，收到才添加成功
 #
-# 版本 v0.2.4 —— 签名防重放 + 失败指数退避 + 离线 unavailable；系统版本只读 fnOS；CPU/内存口径对齐飞牛面板；新增网口流量；GPU 读到才显示。
+# 版本 v0.2.5 —— CPU 不含 iowait+每秒采样 / 网络首帧0值 / 存储按 st_dev 去重 / 内存大小实体 / 多设备分组；签名防重放+退避+离线检测。
 
 services:
   fnos-collector:
     build: .
-    image: fnos_collector:0.2.4
+    image: fnos_collector:0.2.5
     container_name: fnos_collector
     restart: unless-stopped
     network_mode: host
