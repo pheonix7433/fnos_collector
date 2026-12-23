@@ -10,7 +10,7 @@ DEFAULT_NODE = "nas"
 DEFAULT_WEBHOOK_ID = "fnos_collector"
 
 # 集成/采集器版本：与 manifest.json、镜像 tag、采集器日志横幅保持一致
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 
 # config_flow 后台验证等待采集器数据的最长秒数
 VERIFY_TIMEOUT = 25

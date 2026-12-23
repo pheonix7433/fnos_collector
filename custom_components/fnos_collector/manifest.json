@@ -1,6 +1,6 @@
 {
   "domain": "fnos_collector",
-  "name": "fnos_collector 0.2.6",
+  "name": "fnos_collector 0.2.7",
   "categories": ["computers_network.nas_servers", "computers_network.monitoring"],
   "codeowners": ["@pheonix7433"],
   "config_flow": true,
@@ -10,5 +10,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/pheonix7433/fnos_collector/issues",
   "requirements": [],
-  "version": "0.2.6"
+  "version": "0.2.7"
 }

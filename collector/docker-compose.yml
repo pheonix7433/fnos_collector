@@ -7,12 +7,12 @@
 #   4. docker compose up -d --build
 #   5. HA 里添加集成「fnOS 监控」，填同一个 Webhook ID，集成会自动检测数据，收到才添加成功
 #
-# 版本 v0.2.6 —— CPU 瞬时值(去平滑,波动对齐飞牛) / CPU 温度实体 / 排除 vol00-02 系统卷 / 网络总流量固定创建；签名防重放+退避+离线检测。
+# 版本 v0.2.7 —— CPU 瞬时值(去平滑,波动对齐飞牛) / CPU 温度实体 / 排除 vol00-02 系统卷 / 网络总流量固定创建；签名防重放+退避+离线检测。
 
 services:
   fnos-collector:
     build: .
-    image: fnos_collector:0.2.6
+    image: fnos_collector:0.2.7
     container_name: fnos_collector
     restart: always
     network_mode: host
@@ -38,7 +38,7 @@ services:
       UPDATE_VERSION: ""                 # 有新版本时填这里，HA「系统版本」实体会显示升级提示；升级后清空或改成与当前版本一致即自动消除提示
       FNOS_VERSION: ""                   # 可选：自动探测不到 fnOS 版本时手动填（如 0.9.18）
       MEM_MODE: "app"                    # app=应用占用(对齐飞牛面板) / available=MemAvailable
-      CPU_MODE: "noidle"                 # noidle=不含iowait(对齐飞牛,默认) / all=含iowait(top口径)
+      CPU_MODE: "noidle"                 # CPU口径: noidle=不含iowait(默认,对齐飞牛) / all=含iowait(top) / user=只算user；LOG_LEVEL=DEBUG 打三口径日志供对比
       VOLUME_INCLUDE: ""                 # 强制显示的系统卷，逗号分隔(如 vol01,vol02)；留空=排除 vol00/01/02
       LOG_LEVEL: "INFO"
 

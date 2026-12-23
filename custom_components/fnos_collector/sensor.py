@@ -54,9 +54,15 @@ async def async_setup_entry(
 
 
 def _cleanup_legacy_entities(hass: HomeAssistant, runtime: FNOSRuntime) -> None:
-    """从实体注册表移除已废弃实体（采集器版本 / 活跃硬盘最高温 / 系统负载）。"""
+    """从实体注册表移除已废弃实体（采集器版本 / 活跃硬盘最高温 / 系统负载 / vol00-02 系统卷）。"""
     ent_reg = er.async_get(hass)
     stale = {f"{runtime.node}_{suffix}" for suffix in LEGACY_UNIQUE_IDS}
+    # v0.2.7：彻底删除 vol00/vol01/vol02 系统卷实体（这些是飞牛系统保留卷，
+    # 不是用户存储空间，无意义）。采集器已不推送，但旧实体会残留在注册表，
+    # 重启 HA 也不会自动消失，这里按 unique_id 显式移除。
+    for vol in ("vol00", "vol01", "vol02"):
+        for kind in ("total_gb", "used_pct"):
+            stale.add(f"{runtime.node}_vol_{vol}_{kind}")
     for uid in stale:
         entity_id = ent_reg.async_get_entity_id("sensor", DOMAIN, uid)
         if entity_id:
@@ -390,16 +396,27 @@ class FNOSNetworkSensor(_RefreshEntity):
         bps = self._bps()
         if bps is None:
             return None
-        return round(float(bps) / 1024.0, 1)
+        # v0.2.7：飞牛面板按 1000 进制显示 KB/s（v0.2.6 用 1024 是 KiB，数值偏小 2.4%）
+        return round(float(bps) / 1000.0, 1)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         bps = self._bps()
-        if bps is None:
-            return {}
-        return {
+        attrs: dict[str, Any] = {
             "bytes_per_second": bps,
-            "mbps": round(float(bps) * 8 / 1_000_000, 2),
+            "mbps": round(float(bps) * 8 / 1_000_000, 2) if bps is not None else None,
             "interface": self._iface or "all",
             "direction": "rx" if self._dir == "rx" else "tx",
         }
+        # v0.2.7：总流量实体附带各物理网卡速率，方便和飞牛「网络」页逐口核对
+        if self._scope == "total":
+            net = self._runtime.system.get("network") or {}
+            ifaces = net.get("ifaces") or {} if isinstance(net, dict) else {}
+            attrs["per_interface"] = {
+                name: {
+                    "rx_bps": (v or {}).get("rx_bps"),
+                    "tx_bps": (v or {}).get("tx_bps"),
+                }
+                for name, v in (ifaces.items() if isinstance(ifaces, dict) else [])
+            }
+        return attrs

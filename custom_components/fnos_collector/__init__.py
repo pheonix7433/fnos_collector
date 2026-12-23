@@ -188,6 +188,10 @@ class FNOSRuntime:
                 name = str(vol.get("name") or "").strip()
                 if not name:
                     continue
+                # v0.2.7：vol00/01/02 是飞牛系统保留卷，不作为用户存储实体。
+                # 即使采集器是旧镜像仍在推送，也在 HA 端拦截不建实体。
+                if name in ("vol00", "vol01", "vol02"):
+                    continue
                 if name not in self.volumes and entity_factory:
                     new_entities.extend(entity_factory("volume", name))
                 self.volumes[name] = {

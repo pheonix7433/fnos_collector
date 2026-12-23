@@ -1,7 +1,7 @@
 # 基础镜像用 Docker Hub 官方源：GitHub Actions 服务器在国外，用国内加速源会 TLS 超时。
 # 镜像构建好后推到 GHCR，飞牛从 GHCR 拉现成镜像，不经过 Docker Hub，国内使用不受影响。
 # 若你在飞牛本地自行 build（非 GHCR），可把下行临时改成 docker.m.daocloud.io/library/python:3.12-alpine。
-# v0.2.6 实时性/温度版：CPU瞬时值(去平滑) + CPU温度实体 + 排除vol00-02系统卷 + 网络总流量固定创建 + 内存双口径 + HMAC签名防重放 + 退避重试
+# v0.2.7 实时性/温度版：CPU瞬时值(去平滑) + CPU温度实体 + 排除vol00-02系统卷 + 网络总流量固定创建 + 内存双口径 + HMAC签名防重放 + 退避重试
 # 采集脚本改为独立文件 COPY 进镜像：
 #   原 base64 内联方案在 v0.2.5 因脚本增大后单行超过 65535 字节，被 buildx 直接拒绝
 #   （dockerfile line greater than max allowed size of 65535），构建阶段 6 秒即失败。

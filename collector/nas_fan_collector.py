@@ -3,7 +3,7 @@
 """
 飞牛 NAS 状态采集器  ->  Home Assistant webhook（无需 MQTT，无需令牌）
 
-核心特性（v0.2.6）：
+核心特性（v0.2.7）：
   v0.2.6 实时性/温度修正：
          · CPU 去掉 3 秒滑动平均，直接返回每秒瞬时值（飞牛面板波动不再被抹平），
            数据仍是 /proc/stat 真实 jiffies 差值；CPU_MODE=all 可切含 iowait 口径；
@@ -625,14 +625,16 @@ def read_update_version(cfg):
 class CPUSampler:
     """两次采样 /proc/stat 计算 CPU 占用率（瞬时值，贴近飞牛面板的真实波动）。
 
-    数据完全来自宿主机 /proc/stat 的 jiffies 差值，不是估算/假数据。
-    默认口径对齐飞牛面板：飞牛官方「CPU 使用率不含 io 等待」，
-      即 1 - (idle + iowait)/total（与群晖一致）。
-    CPU_MODE=all 时切到 1 - idle/total（iowait 算 busy，top 口径），
-      供个别飞牛版本面板口径不同时手动对齐。
+    数据是宿主机 /proc/stat 的真实 jiffies 差值，不是估算/假数据。
+    飞牛面板 CPU 来自其后端 appcgi.resmon.cpu 的 busy.all 字段；飞牛未公开
+    该字段公式，社区实测常见两种口径。本采集器提供 CPU_MODE 逐一对齐：
+      noidle（默认）= 1 - (idle+iowait)/total  ← 与 fnmonitor「对齐飞牛面板」同款
+      all           = 1 - idle/total           ← iowait 算 busy（top 口径）
+      user          = user/total               ← 只算 user（论坛有人猜测飞牛面板口径）
+    三者都用同一份真实 jiffies，只是 busy 的边界不同。LOG_LEVEL=DEBUG 会把
+    三种口径的值同时打出来，可直接和飞牛资源监控页当前值对比，选最接近的 mode。
 
-    v0.2.6 关键修正：去掉 v0.2.5 的 3 秒滑动平均。平均值把面板上的尖峰
-      抹平，导致 HA 曲线几乎不动、看起来像假数据；改为直接返回每秒瞬时值。
+    v0.2.6 去掉 3 秒滑动平均（平均值抹平尖峰）；v0.2.7 增加 user 口径 + 三口径诊断日志。
     """
 
     def __init__(self, window=3):
@@ -640,6 +642,7 @@ class CPUSampler:
         self.window = max(1, window)  # 保留参数供测试兼容，不再用于平滑
         self.mode = os.getenv("CPU_MODE", "noidle").strip().lower()
         self.history = []             # 保留供诊断，不参与返回值
+        self._diag_count = 0          # 三口径诊断日志节流计数
 
     @staticmethod
     def _snapshot():
@@ -648,9 +651,11 @@ class CPUSampler:
             if line.startswith("cpu "):
                 vals = [float(x) for x in line.split()[1:]]
                 total = sum(vals)                       # 含 iowait 的全部 jiffies
+                user = vals[0] if len(vals) > 0 else 0.0
                 idle = vals[3] if len(vals) > 3 else 0.0
                 iowait = vals[4] if len(vals) > 4 else 0.0
-                return total, idle, iowait              # 拆开，口径由 mode 决定
+                # 返回 (total, idle, iowait, user, 原始字段串)
+                return total, idle, iowait, user, " ".join(line.split()[1:9])
         return None
 
     def usage(self):
@@ -663,17 +668,31 @@ class CPUSampler:
         d_total = cur[0] - self.prev[0]
         d_idle = cur[1] - self.prev[1]
         d_iowait = cur[2] - self.prev[2]
+        d_user = cur[3] - self.prev[3]
         self.prev = cur
         if d_total <= 0:
             return None
-        idle_side = d_idle if self.mode == "all" else d_idle + d_iowait
-        instant = max(0.0, min(100.0, (1 - idle_side / d_total) * 100))
-        self.history.append(instant)
+
+        def pct(busy_jiffies):
+            return max(0.0, min(100.0, busy_jiffies / d_total * 100))
+
+        # 三种口径：busy = 除 idle+iowait 外 / 除 idle 外 / 只有 user
+        v_noidle = pct(d_total - d_idle - d_iowait)
+        v_all = pct(d_total - d_idle)
+        v_user = pct(d_user)
+        chosen = {"noidle": v_noidle, "all": v_all, "user": v_user}.get(self.mode, v_noidle)
+
+        # 每 30 次（约 30 秒）打一条三口径诊断，避免刷屏；DEBUG 级别才输出
+        self._diag_count += 1
+        if self._diag_count == 1 or self._diag_count % 30 == 0:
+            LOG.debug("CPU 三口径诊断：Δtotal=%.0f Δuser=%.0f Δidle=%.0f Δiowait=%.0f | "
+                      "noidle=%.1f%% all=%.1f%% user=%.1f%% | 当前 mode=%s → %.1f%%",
+                      d_total, d_user, d_idle, d_iowait, v_noidle, v_all, v_user,
+                      self.mode, chosen)
+        self.history.append(chosen)
         if len(self.history) > self.window:
             self.history.pop(0)
-        LOG.debug("CPU 采样 Δtotal=%.0f Δidle=%.0f Δiowait=%.0f mode=%s 瞬时=%.1f%%",
-                  d_total, d_idle, d_iowait, self.mode, instant)
-        return round(instant, 1)
+        return round(chosen, 1)
 
 
 def read_mem_usage(mem_mode="app"):
@@ -791,18 +810,43 @@ NET_IGNORE_PREFIX = ("lo", "docker", "br-", "veth", "virbr", "vmnet", "tun", "ta
 
 
 class NetworkSampler:
-    """读 /proc/net/dev 计算系统总上下行 + 各物理网口上下行速率。
+    """读 /proc/net/dev 计算系统总上下行 + 各物理网口上下行速率（v0.2.7 校准版）。
 
-    两次采样差值 / 时间差 = 每秒字节数(bytes/s)；首帧无速率返回 None。
-    HA 端据此显示 kB/s，并在属性里附带 bytes/s、Mbps。
+    v0.2.7 关键修正（解决「总流量卡住不动 / 与飞牛面板反向」）：
+      v0.2.6 的 total 用「当前所有网卡累计字节之和 - 上一帧之和」，只要两帧
+      之间虚拟网卡增减（docker/veth 等），Σ相减就会被污染：新网卡让差值虚高、
+      消失的网卡让差值变负被 max(0,…) 截断 → 数值卡死或反向。
+      v0.2.7 改为「逐网卡差分、只对两帧都存在的网卡累加速率」，与飞牛面板
+      （appcgi.resmon.gen.netSpeed，飞牛后端同款逐口差分合计）口径一致。
+
+    另外：
+      - 排除 bond 从属口（slave），避免 bond0 + 物理口双算；
+      - 速率单位 bytes/s，HA 端按 1000 进制换算 KB/s（对齐飞牛面板；v0.2.6 用 1024）；
+      - 每个网卡的 Δrx/Δtx 打到 DEBUG 日志，LOG_LEVEL=DEBUG 可逐口核对真数据。
     """
 
     def __init__(self):
         self.prev = None        # {iface: (rx_bytes, tx_bytes)}
         self.prev_ts = None
+        self._bond_slaves: set[str] = set()
+        self._bond_checked = False
 
     @staticmethod
-    def _counters():
+    def _read_bond_slaves() -> set[str]:
+        """读 /proc/net/bonding/* 找 bond 从属口，统计时排除，避免和 bond0 双算。"""
+        slaves: set[str] = set()
+        try:
+            for path in glob.glob(os.path.join(HOST_ROOT, "proc/net/bonding/*")):
+                txt = _read_text(path)
+                for line in txt.splitlines():
+                    if line.startswith("Slave Interface:"):
+                        slaves.add(line.split(":", 1)[1].strip())
+        except OSError:
+            pass
+        return slaves
+
+    @staticmethod
+    def _counters(skip: set[str]):
         txt = _read_text(os.path.join(HOST_ROOT, "proc/net/dev"))
         result = {}
         for line in txt.splitlines():
@@ -810,7 +854,7 @@ class NetworkSampler:
                 continue
             name, _, rest = line.partition(":")
             name = name.strip()
-            if not name or name.startswith(NET_IGNORE_PREFIX):
+            if not name or name.startswith(NET_IGNORE_PREFIX) or name in skip:
                 continue
             parts = rest.split()
             # 格式: rx_bytes rx_packets ... tx_bytes tx_packets ...
@@ -825,33 +869,39 @@ class NetworkSampler:
         return result
 
     def sample(self):
-        cur = self._counters()
+        if not self._bond_checked:
+            self._bond_slaves = self._read_bond_slaves()
+            self._bond_checked = True
+            if self._bond_slaves:
+                LOG.info("网络统计排除 bond 从属口（避免双算）：%s", ", ".join(sorted(self._bond_slaves)))
+        cur = self._counters(self._bond_slaves)
         now = time.monotonic()
-        ifaces = {}
-        total_rx = total_tx = 0
         have_rate = self.prev is not None and self.prev_ts is not None
         dt = (now - self.prev_ts) if have_rate else 0.0
 
-        # v0.2.5：首帧无 prev 时速率给 0 而非 None，避免 HA 端显示 unknown/不建值。
+        ifaces = {}
+        total_rx = total_tx = 0.0
+        # v0.2.7：逐网卡差分累加，只统计「两帧都在」的网卡（新口/消失口本帧速率记 0，不污染合计）
         for name, (rx, tx) in cur.items():
-            total_rx += rx
-            total_tx += tx
             rx_rate = tx_rate = 0.0
             if have_rate and dt > 0 and name in self.prev:
                 prx, ptx = self.prev[name]
-                rx_rate = max(0.0, (rx - prx) / dt)
-                tx_rate = max(0.0, (tx - ptx) / dt)
+                # 计数器回退（网卡重置/重启）不产生负速率，记 0
+                if rx >= prx:
+                    rx_rate = (rx - prx) / dt
+                if tx >= ptx:
+                    tx_rate = (tx - ptx) / dt
+                LOG.debug("网卡 %s Δrx=%d Δtx=%d dt=%.2fs → ↓%.1f ↑%.1f B/s",
+                          name, rx - prx, tx - ptx, dt, rx_rate, tx_rate)
             ifaces[name] = {
                 "rx_bytes": rx, "tx_bytes": tx,
                 "rx_bps": round(rx_rate, 1),
                 "tx_bps": round(tx_rate, 1),
             }
-        total = {"rx_bps": 0.0, "tx_bps": 0.0}
-        if have_rate and dt > 0 and self.prev:
-            prx = sum(v[0] for v in self.prev.values())
-            ptx = sum(v[1] for v in self.prev.values())
-            total["rx_bps"] = round(max(0.0, (total_rx - prx) / dt), 1)
-            total["tx_bps"] = round(max(0.0, (total_tx - ptx) / dt), 1)
+            total_rx += rx_rate
+            total_tx += tx_rate
+        total = {"rx_bps": round(total_rx, 1), "tx_bps": round(total_tx, 1)}
+        LOG.debug("网络合计 %d 个物理口 dt=%.2fs ↓%.1f ↑%.1f B/s", len(cur), dt, total_rx, total_tx)
 
         self.prev = cur
         self.prev_ts = now
@@ -1224,7 +1274,7 @@ def main(argv=None):
         level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    LOG.info("===== fnos_collector v0.2.6 实时性/温度版 启动（看到这行才是新镜像）=====")
+    LOG.info("===== fnos_collector v0.2.7 网络校准版 启动（看到这行才是新镜像）=====")
     cfg = Config()
 
     # 醒目打印 Webhook ID —— 用户复制到 HA 集成的就是它

@@ -11,7 +11,7 @@
 
 services:
   fnos-collector:
-    image: ghcr.io/pheonix7433/fnos_collector:0.2.6
+    image: ghcr.io/pheonix7433/fnos_collector:0.2.7
     container_name: fnos_collector
     restart: always
     network_mode: host
@@ -29,7 +29,7 @@ services:
       FORCE_TEMP_CMD: "0"
       FNOS_VERSION: ""                   # 可选：自动探测不到 fnOS 版本时手动填（如 0.9.18）
       MEM_MODE: "app"                    # app=应用占用(对齐飞牛面板) / available=MemAvailable
-      CPU_MODE: "noidle"                 # noidle=不含iowait(对齐飞牛,默认) / all=含iowait(top口径)
+      CPU_MODE: "noidle"                 # CPU口径: noidle=不含iowait(默认,对齐飞牛) / all=含iowait(top) / user=只算user；LOG_LEVEL=DEBUG 打三口径日志供对比
       VOLUME_INCLUDE: ""                 # 强制显示的系统卷，逗号分隔(如 vol01,vol02)；留空=排除 vol00/01/02
       LOG_LEVEL: "INFO"
     volumes:
